@@ -63,6 +63,32 @@ def run(args, timeout):
                           encoding="utf-8", errors="replace")
 
 
+
+
+def read_park_cfg():
+    cfg = {}
+    try:
+        import json as _json
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "八爪鱼k5", "motor_config.json")
+        cfg = _json.load(open(p, encoding="utf-8"))
+    except Exception:
+        pass
+    return bool(cfg.get("in_park", 1)), int(cfg.get("in_park_rate", 600) or 600)
+
+
+def slot_is_virtual(rate, lt_seen, parked, park_rate):
+    """双信号虚拟槽位判据（§27）。
+    osc：LT 保活方波 0↔kick_lt 振荡（桥在跑且无人操作时必然出现——我们
+         自己的注入签名，物理槽位只有用户真在快速扣扳机才会像，可忽略）。
+    rate：停驻模式下 |rate − park_rate| ≤ 50% park_rate；未停驻回退旧 ≥2000/s。
+    """
+    osc = (0 in lt_seen) and any(v > 0 for v in lt_seen)
+    if parked:
+        return osc or abs(rate - park_rate) <= 0.5 * park_rate
+    return osc or rate >= 2000.0
+
+
 def main(argv):
     dry = "--dry-run" in argv[1:]
     usbip = load_usbip()
@@ -97,6 +123,103 @@ def main(argv):
     txt = ((r.stdout or "") + (r.stderr or "")).strip()
     out("attach: " + txt[:100])
     ok = "attached" in txt.lower()
+
+    # ---- 指纹自愈验证（2026-11-22，交接文档 §21.3；§27 换双信号判据）----
+    # 重挂后 XUSB 槽位映射可能丢失：引擎「有人在」判据走 XInput 层，
+    # 槽位没回来 → 引擎永不点火且不自愈（实测：内容恒全零）。
+    # §27 起 IN 停驻限速到 ~600/s，旧速率指纹（≥2000/s）失效——虚拟槽位改为
+    # 双信号判据（slot_is_virtual）：LT 保活方波振荡（强身份，任何模式都在）
+    # 或速率落在停驻速率带内。引擎没在跑时跳过验证（attach 本来就成功、
+    # 槽位等引擎起来再出现）。3 次重挂仍未回归 → 退出码 1，守护升级 reload_chain。
+    # 退出码契约不变。
+    def engine_running():
+        try:
+            r2 = subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq xHaptics Engine.exe", "/NH"],
+                capture_output=True, text=True, timeout=30,
+                creationflags=NO_WINDOW)
+            return "xhaptics" in (r2.stdout or "").lower()
+        except Exception:
+            return False
+
+    def probe_slots(sample_s=1.2):
+        """返回 (最大速率, {槽位: LT 值集合})；无 XInput 返回 (-1.0, {})。"""
+        import ctypes as C
+        from ctypes import wintypes as W
+        try:
+            xi = C.WinDLL("xinput1_4.dll")
+        except OSError:
+            return -1.0, {}
+
+        class St(C.Structure):
+            _fields_ = [("dwPacketNumber", W.DWORD), ("pad", C.c_ubyte * 16)]
+
+        class Gp(C.Structure):
+            _fields_ = [("wButtons", W.WORD), ("bLT", C.c_ubyte), ("bRT", C.c_ubyte),
+                        ("lx", C.c_short), ("ly", C.c_short),
+                        ("rx", C.c_short), ("ry", C.c_short)]
+
+        class Full(C.Structure):
+            _fields_ = [("dwPacketNumber", W.DWORD), ("g", Gp)]
+
+        first = {}
+        lts = {}
+        getf = xi.XInputGetState
+        for i in range(4):
+            s = Full()
+            if getf(i, C.byref(s)) == 0:
+                first[i] = s.dwPacketNumber
+        # 采样窗口内周期抽 LT 值（保活方波 0↔40，周期 800ms；1.2s 至少见到两个相位）
+        t0 = time.time()
+        deadline = t0 + sample_s
+        while time.time() < deadline:
+            for i in first:
+                s = Full()
+                if getf(i, C.byref(s)) == 0:
+                    lts.setdefault(i, set()).add(s.g.bLT & 0xFF)
+            time.sleep(0.05)
+        best = 0.0
+        for i, p0 in first.items():
+            s = Full()
+            if getf(i, C.byref(s)) == 0:
+                best = max(best, (s.dwPacketNumber - p0) / max(0.1, time.time() - t0))
+        return best, lts
+
+    if ok and engine_running():
+        parked, park_rate = read_park_cfg()
+        rate, lts = probe_slots()
+        all_lt = set()
+        for v in lts.values():
+            all_lt |= v
+        if rate < 0:
+            out("槽位验证: 无 XInput，跳过")
+        else:
+            for attempt in range(1, 4):
+                if slot_is_virtual(rate, all_lt, parked, park_rate):
+                    sig = ("LT方波" if (0 in all_lt and any(v > 0 for v in all_lt))
+                           else "速率带")
+                    out("槽位验证: 虚拟设备在线 (包速 %.0f/s，指纹=%s)" % (rate, sig))
+                    break
+                out("槽位验证: 未回归 (最大包速 %.0f/s，parked=%s 目标=%d)，重挂 %d/3"
+                    % (rate, parked, park_rate, attempt))
+                r = run([usbip] + DETACH_ARGS, 30)
+                try:
+                    run(["pnputil", "/remove-device", NODE], 30)
+                except Exception as e:
+                    out("remove 跳过: %r" % (e,))
+                time.sleep(SETTLE_S)
+                r = run([usbip] + ATTACH_ARGS, 60)
+                txt = ((r.stdout or "") + (r.stderr or "")).strip()
+                ok = "attached" in txt.lower()
+                out("attach: " + txt[:100])
+                rate, lts = probe_slots()
+                all_lt = set()
+                for v in lts.values():
+                    all_lt |= v
+            else:
+                if ok and rate >= 0 and not slot_is_virtual(rate, all_lt, parked, park_rate):
+                    out("结果: 3 次重挂槽位仍未回归 → 判定失败（守护升级 reload）")
+                    return 1
     out("结果: " + ("已挂上" if ok else "未挂上"))
     return 0 if ok else 1
 

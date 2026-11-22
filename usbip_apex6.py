@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time as _t
+from collections import deque
 
 if getattr(sys, "frozen", False):
     _BASE = os.path.dirname(sys.executable)
@@ -47,6 +48,14 @@ try:
 except Exception as _e:
     trig_rattle = None
     print("[cfg] trig_rattle 不可用（抖动 v2 关闭）: %r" % (_e,), flush=True)
+try:
+    import xinput_bridge           # 物理手柄真实输入 → 虚拟设备输入端点
+    # §27 虚拟槽位身份判据：把"已应答 ep1 IN 计数"喂给桥（延迟到调用时才取 _STATS）
+    if xinput_bridge is not None:
+        xinput_bridge.set_in_sent_getter(lambda: _STATS.get("in_sent", 0))
+except Exception as _e:
+    xinput_bridge = None
+    print("[cfg] xinput_bridge 不可用（输入桥关闭，回落假半扣）: %r" % (_e,), flush=True)
 
 # 写进程是 console 程序；由 windowed 的 app.exe 链路启动时必须抑制控制台窗口
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -352,21 +361,99 @@ CFG = {
     "k5_gamma": 0.6,     # 幂曲线指数：<1 中段更响，=1 线性，>1 中段更轻
     "k5_knee": 215,      # 软限幅起点：高于此值 tanh 压缩渐近 255，替代 min(255) 硬裁
     "k5_jump_bypass_merged": 40,  # 合并模式的抢发阈值（起手电平 66~95；旧模式用 k5_jump_bypass=70）
+    # ---- D3 自适应瞬态（2026-11-21）：判据 = rb-ema > max(floor, k×移动std)，原始 RMS 域 ----
+    "k5_transient_adaptive": 1,  # 1=自适应（合并模式），0=退回固定 1.15× 比值
+    "k5_transient_k": 2.5,       # 移动 std 倍数：越大越保守（只抓真起手）
+    "k5_transient_floor": 3.0,   # 绝对门限（RMS 域）：静音开局 std≈0 时的兜底
+    "k5_ema_alpha": 0.04,        # 基线平滑：125/s 包率下时间常数 ≈200ms
+    "k5_transient_hold_ms": 140,  # 命中后闩锁快电平的时长（覆盖 64ms 衰减窗，防衰减瀑布）
     "hold_ms": 140,      # 转子保持时间
     "trig_threshold": 12,    # 扳机通道 t 激活门限（i8 有符号值）
     "trig_hold_ms": 300,     # t 归零后扳机效果保持时长
     "trig_burst_ms": 180,    # RecoilRattle 爆发时长（官方 afterTrigger 哲学）
     "trig_push": 1,          # 持续顶手开关（mode 1 Race，官方刹车阻力参数）
     "rt_mode": "idle",       # 右扳机：idle=闲置 / mirror=镜像左扳机（重启生效）
+    # ---- 扳机按压路由（2026-11-22 双扳机调查定案，引擎诊断页截图实证）----
+    # 0x57 payload 只有一路扳机音频信号（8子帧×3B 的每子帧第 1 字节；握把=第2/3
+    # 字节的精确反相对），payload 层面无左右之分。引擎按设备自己的扳机按压状态
+    # 把这路信号路由到对应马达：无按压→右（默认）、左按→左、右按→右、双按→双侧。
+    # 实测路由阈值 ∈ (40, 45]（LT=40 不路由=保活踢恰好在门槛下；45/55/70/100/
+    # 180 全路由）；按压本身不产生输出（静默+LT180 注入 payload 零新帧）。
+    # trig_route=1 时服务端读输入桥快照里 k5 的真实扳机量，跟随同样规则写 0x51。
+    "trig_route": 1,         # 1=按压跟随路由（推荐），0=按 rt_mode 旧逻辑
+    "trig_route_thr": 45,    # 左扳机按压判定阈值（255 制）
+    # ---- IN urb 停驻（§27，2026-11-22 回报率真限速，用户定案"开到五六百"）----
+    # 10:0x 事故否决的是"urb 线程内 sleep"（管线×延迟→OUT 饿死）。停驻式架构：
+    # ep1 IN urb 到达即入队、urb 线程立刻返回（OUT 零新增延迟），独立释放线程
+    # 按 in_park_rate 节拍补发应答；unlink 处理；maxq 超限降级即时应答（安全阀）。
+    # ⚠ 曾有一个致命 bug 让三次实测全部"撞墙"：park 对象放 self 上共享，app 守护
+    # 每秒的端口探测连接退出时其 _client finally 把活跃连接的释放线程杀掉 →
+    # 停驻 urb 永不释放 → 内核 IN 队列（8 深）堵死 → 输入管线死 + 重挂风暴。
+    # 修复=park 按连接作用域隔离（_client 局部变量）后：音频活跃/闲置双场景
+    # 300s+180s 稳定 404~410/s（rate=600 时），in_rel==in_sent、零错误。
+    # 实效速率 ≈ 1/(1/rate + 0.3ms 开销)：rate=600→~406/s，rate=700→~530/s，
+    # rate=1000→~760/s（实测）。
+    "in_park": 1,            # 1=启用停驻限速（默认开），0=即时应答（golden 回滚开关）
+    "in_park_rate": 700,     # 释放节拍参数：实效 ~530/s（用户目标"五六百"，实测）
+    "in_park_maxq": 32,      # 停驻上限：超出走即时应答降级（也是释放线程卡死时的安全阀）
     "config_proto": 1,       # 0xA1/A3/A4 应答开关。1=开启（16:4x 破案：引擎 A3 ACK 超时=全部冻结
                              # 的根因，正确应答=治愈）。请求=5字节头(u16 len)，应答=3字节头(28B 恰满 32B 帧)。
+    "lat_profile": 0,        # 1=分段延迟归因（§19.11）：0x57 路径打 t0..t5 时间戳进内存
+                             # ring，stats 线程每 20s 落盘 lat_profile.log。默认关。
+    # ---- D5 + PCEN 前端（§15.4-4/5，2026-11-22）：k5_pcen=1 时 l/r 走
+    # 去直流→低通→PCEN 自适应增益；=0 完全旧路径（回滚开关，热加载）----
+    "k5_pcen": 0,            # 1=新前端（推荐），0=旧固定曲线
+    "k5_lpf_hz": 100,        # 一阶低通截止：转子对 >~200Hz 不响应，100 留足过渡带
+    "k5_dc_g": 0.005,        # 直流跟踪系数（1kHz 采样下 ~8Hz 角，只去偏置不动低频）
+    "k5_pcen_alpha": 0.9,    # 床电平归一指数：<1 保留绝对层级（1.0=完全相对）
+    "k5_pcen_alpha_hit": 0.5,  # 瞬态归一指数：更小=打击对比度更强（官方 enhanceMaxDb 的角色）
+    "k5_pcen_nmax": 6.0,     # 归一化刻度：norm=几倍"床电平归一值"到 tanh(1) 半饱和
+                             # （6 校准：静床 ~97 / 床上 3× 打击 ~160 / 极限 ~208，不饱和）
+    "k5_pcen_eps": 1.0,      # 分母地板：静音床（ema≈0）时退化为绝对映射
+    # "in_report_hz" 已移除（2026-11-22 10:0x）：IN 回报限速休眠被 urb 管线化
+    # 放大否决（见 bulk_in ep1 事故存档），即时应答是踩出来的不变量。
     "debug_print": 0,        # 0=热路径静默（⚠ 16:xx 冻结元凶：print→重定向管道→PowerShell 写文件，
                              #   管道背压堵死 urb 线程→引擎写超时弃权。旧稳定时代=控制台直打无此问题）
-    "k5_min_iv": 0.08,       # k5 写入最小间隔秒。实锤：k5 USB（有线）驱动每次写卡内核 ~20ms（DPC），
-                             # 27写/s 时引擎写超时挂起=冻结根因。0.08=12.5写/s（转子跟不上更快包络，无损）
-    "k5_hard_iv": 0.028,     # 两帧写入之间的绝对最小间隔（秒）。DPC 实测 ~20ms，
-                             # 28ms 留了余量：令牌桶可以攒额度，但不能背靠背连写。
-    "k5_jump_bypass": 70,    # 电平跳变超过这个值就抢发一帧（打击起手），欠账随后偿还。
+    "k5_min_iv": 0.04,       # k5 写入长期平均间隔（秒）= 唯一速率旋钮。0.04 → 25 写/s。
+                             # 21 号实机结论：7 写/s 也会断联，说明断联与写入率无因果；
+                             # 12.5 反而把包络切得太粗（用户："没有之前舒适"）→ 放回 25。
+                             # 旧值 0.08 保留在此说明：那是"27 写/s = 冻结"时代的推断，作废。
+                             # 实锤：k5 USB（有线）驱动每次写卡内核 ~20ms（DPC），27 写/s 时
+                             # 引擎写超时挂起 = 冻结根因。⚠ 2026-11-21 探针实测：有声时旧代码
+                             # 平均 27.6 写/s、峰值 40 写/s —— 正好压在这条死线上（详见 _writer 注释）
+    "k5_hard_iv": 0.028,     # 两次写之间绝对最小间隔（秒）。DPC ~20ms，28ms 留余量。
+                             # 现在只作安全地板，不再是"绕过速率上限的通道"。
+    "k5_tok_cap": 1.0,       # 令牌桶容量（格）。1 格 = 空闲期最多攒出一次"立刻写"的资格。
+                             # 旧值 1.6 且允许欠账 = 长期速率可以超预算，等于没限。
+    "k5_jump_bypass": 70,    # 大跳变阈值：跳变 ≥ 此值时不参与死区合并，必须立刻发
+                             # （枪声尾巴那种断崖式下降只能靠它）。
+    # ---- 写入需求整形（2026-11-21）----
+    # 电平保持型设备 + ERM 转子有机械惯性：上升沿决定手感（必须快），下降沿落在
+    # 惯性里（可以合并）。预算 12.5 写/s 面对 125 帧/s 的滑窗，必须做取舍——
+    # 取舍点放在"听不出来的 1~2 点抖动"上，而不是让真正起手排队。
+    "k5_dead_attack": 4,     # 上升沿死区（映射后电平 0..255，相对上次入队值）
+    "k5_dead_release": 16,   # 下降沿死区：略大于上升沿（转子有惯性），但别太大——
+                             # 45 的实测手感是"台阶感"（用户："没有之前舒适"）
+    "input_bridge": 0,       # 1=把物理手柄的 XInput 真实输入桥进虚拟设备（2026-11-21 方案）
+                             # 0=旧的假半扣 LT（每 0.5s 半扣一次，仅用于保活）
+                             # 桥接成功时假半扣自动让位；桥找不到物理手柄则自动回落，不会更糟
+    "input_bridge_hz": 500,  # 桥的读取频率（XInputGetState 轮询；真实设备本身约 120 包/s）
+    "input_bridge_idle_ms": 400,  # 静止保活方波半周期（ms）：静止时 LT 在 0 与 kick_lt 之间
+                             # 各持续这么久交替。必须成**方波**而不是单次脉冲——
+                             # bulk_in 每秒上万次，单次脉冲只有 0.08ms，引擎 125Hz 采不到
+    "input_bridge_kick_lt": 40,   # 保活方波的高电平扳机量。**必须 >= 40**：引擎的"有人在"判据
+                             # 就是扳机量阈值，LT=6 不认、摇杆±1 不认、报告保留字节也不认
+                             # （四种都实测过）。40/255≈15.7%，压在多数游戏的扳机死区之下
+    "input_bridge_idle_after_ms": 2500,  # 松手多久之后才开始伪造扳机
+                             # 只在"全零静止"时才伪造：玩家推着摇杆/按着键时引擎绝不会超时，
+                             # 那会儿再伪造就是纯干扰（实测一轮 40% 时间 LT 被顶到 40 = 一直举枪）
+                             # 引擎约 10 秒收不到任何变化就停流（实测），所以这个必须 < 10s；
+                             # ±1/32768 会被游戏死区滤掉，不会造成漂移
+    "k5_refresh_ms": 120,    # 保活：电平稳定时也按此周期重发同一电平。
+                             # 21 号实机根因：低音量段电平稳定在 floor(60) 附近，死区把它
+                             # 全合并掉 → 只剩 1s 的 TTL 在喂 → 用户反馈"低音量没有震动"。
+                             # 设备是电平保持型，重发同一电平无副作用，代价 ≤8.3 写/s。
+    "k5_max_hold_ms": 200,   # 保留键（已被 k5_refresh_ms 取代，不再生效）
     "k5_slow_write_ms": 5,   # 写进程 stdin 管道写耗时超过此值 = 子进程已堆积（DPC 卡住），
                              # 额外拉开一个 min_iv，避免尖刺后连续投喂（借鉴 VIIPER isoOutCompletionDeadline）
     "trig_burst": 1,         # 扳机爆发层（mode 2 鼓点打击）。释放路径已修（流断 2s 自动清零），
@@ -432,10 +519,26 @@ def _diag(msg):
         pass
 
 
+_CFG_DEFAULTS = dict(CFG)   # 默认值快照：load_cfg 的删键同步用它兜底
+
+
 def load_cfg():
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            CFG.update(json.load(f))
+            new = json.load(f)
+        # update 只合并值变更；JSON 里删掉的键会永远留在内存里（2026-11-22
+        # 双扳机调查实测：test_rt 删键后注入继续生效，污染了后续实验）。
+        # 这里同步删除"非默认"的孤儿键——默认键不在 JSON 里属正常，绝不能删。
+        for k in [k for k in CFG if k not in _CFG_DEFAULTS and k not in new]:
+            del CFG[k]
+        CFG.update(new)
+        # §27 观测：in_park 变更必须可见——停驻"没生效"曾浪费一轮排查
+        global _LAST_IN_PARK
+        v = CFG.get("in_park")
+        if v != _LAST_IN_PARK:
+            _LAST_IN_PARK = v
+            print("[cfg] in_park -> %r (rate=%r maxq=%r)" % (
+                v, CFG.get("in_park_rate"), CFG.get("in_park_maxq")), flush=True)
     except Exception:
         pass
 
@@ -446,7 +549,116 @@ def _cfg_watcher():
         _t.sleep(1.0)
 
 
+_LAST_IN_PARK = None   # §27 观测：load_cfg 变更打印用
 _STATS = {"n": 0, "nz": 0, "ml": 0, "mr": 0, "kw": 0, "cfg": "", "maxlat": 0.0, "slow": 0}
+# 引擎是否已经真的开始发 0x57 帧（真输入接管的前置条件，见 _bridge_report）
+_ENGINE_SEEN = False
+
+# ---- 分段延迟归因（§19.11，2026-11-22）：t0..t5 时间戳 ----
+# 硬约束：urb 线程绝不文件 I/O（diag.log 冻结的根因）——时间戳只进内存 ring
+# （deque 上限 2000），由 _stats_watcher 每 20s 汇总分位数落盘 lat_profile.log。
+# lat_profile=0（默认）时零开销：每帧只多一次 dict.get ≈ 50ns，不取 perf_counter。
+# t0=头收完(decode 前)  t1=decode 后  t2=rumble 返回后（urb 线程）
+# t3=写线程取出 pend    t4=节流睡完   t5=_k5_send 返回（写线程；k5_writer 的
+# avg_ms/max_ms 即 t6→t7 = 真实 HID 写耗时，直接复用）
+_LAT_URB = deque(maxlen=2000)   # (decode_µs, judge+rumble_µs) per 0x57 帧
+_LAT_WR = deque(maxlen=2000)    # (pend_age_ms, throttle_wait_ms, send_ms) per 写
+
+# 一次性 0x57 载荷捕获（验证滑窗假设：相邻包子帧重叠 = 滑窗，全不同 = 独立块）。
+# urb 线程只 append（内存），_stats_watcher 凑满 6 包后一次性落 diag.log。
+_CAP57 = []
+_CAP57_DONE = [False]
+_CAPX1 = []            # ep1 XInput 全量报文（12B）+ 时间戳（双扳机通道画像）
+_CAPX1_DONE = [False]
+
+
+def _lat_flush():
+    """_stats_watcher 每 20s 调一次（低频线程，文件 I/O 允许）：分位数落盘并清 ring。"""
+
+    def pct(vals, q):
+        s = sorted(vals)
+        return s[min(len(s) - 1, int(len(s) * q))]
+
+    rows = []
+    if _LAT_URB:
+        d = [v[0] for v in _LAT_URB]
+        j = [v[1] for v in _LAT_URB]
+        rows.append("URB  n=%d decode_µs p50=%.1f p90=%.1f p99=%.1f max=%.1f | "
+                    "judge+rumble_µs p50=%.1f p90=%.1f p99=%.1f max=%.1f"
+                    % (len(d), pct(d, .5), pct(d, .9), pct(d, .99), max(d),
+                       pct(j, .5), pct(j, .9), pct(j, .99), max(j)))
+        _LAT_URB.clear()
+    if _LAT_WR:
+        a = [v[0] for v in _LAT_WR]
+        b = [v[1] for v in _LAT_WR]
+        c = [v[2] for v in _LAT_WR]
+        rows.append("WRIT n=%d pend_age_ms p50=%.1f p90=%.1f p99=%.1f max=%.1f | "
+                    "throttle_ms p50=%.1f p90=%.1f p99=%.1f max=%.1f | "
+                    "send_ms p50=%.2f p90=%.2f max=%.2f"
+                    % (len(a), pct(a, .5), pct(a, .9), pct(a, .99), max(a),
+                       pct(b, .5), pct(b, .9), pct(b, .99), max(b),
+                       pct(c, .5), pct(c, .9), max(c)))
+        _LAT_WR.clear()
+    if rows:
+        try:
+            with open(os.path.join(_BASE, "lat_profile.log"), "a", encoding="utf-8") as f:
+                f.write("[%s] %s\n" % (_t.strftime("%H:%M:%S"), " | ".join(rows)))
+        except Exception:
+            pass
+
+
+_XIN_TICK = [0]
+
+
+def _xin_probe_once():
+    """XInput 槽位探测（可能阻塞的调用隔离在独立线程里，见 _xin_forensics）。"""
+    xb = globals().get("xinput_bridge")
+    if xb is None:
+        return
+    cells = []
+    for i in range(4):
+        r = xb._read(i)
+        if r is None:
+            cells.append("s%d=-" % i)
+        else:
+            cells.append("s%d=lt%d" % (i, r[1][1]))
+    with _STATS_LOCK:
+        n = _STATS.get("n", 0)
+    extra = ""
+    br = getattr(xb, "_INST", None)   # 桥内部状态（保活为什么没打/打了几次）
+    if br is not None:
+        st = br.stats
+        age = (_t.time() - br._t_change) if br._t_change else -1
+        extra = (" br(slot=%s kicks=%d reads=%d tchange=%.1fs kick_lt=%d snap=%r)"
+                 % (br.slot(), st.get("kicks", 0), st.get("reads", 0),
+                    age, br._kick_lt, br._snap))
+    _diag("XIN %s n=%d%s" % (" ".join(cells), n, extra))
+
+
+def _xin_forensics():
+    """§19.7 断联取证加密（2026-11-22 凌晨）：每 60s 记一次 XInput 槽位表 + 帧计数。
+
+    新指纹（本晨实测破案）：虚拟设备 usbip 挂载中（0x57 在流、frames 在涨）但
+    XInput 枚举不到它——重挂后 XUSB 槽位映射可能丢失。引擎的「有人在」判据走
+    XInput 层（game_profile.json 的 xinputDeviceMatchEnabled=true），保活方波
+    写进输入端点也送不到引擎 → 内容恒全零（音源未点火）且**永不自愈**；
+    唯一恢复 = 设备重挂（quick_cycle.py / 界面「设备快速重连」）。
+    下次断联对表：n 在涨而虚拟槽位显示「-」= 命中此指纹，重挂即愈，别查网络。
+
+    ⚠ 2026-11-22 10:19 事故：XInputGetState 在特定设备状态下会**阻塞**，
+    把统计线程挂死（stats.log 冻结、主功能不受影响的假死）。所以探测必须
+    隔离在带超时的子线程里——join(2s) 超时就放弃本轮，绝不拖累主统计。
+    """
+    xb = globals().get("xinput_bridge")
+    if xb is None:
+        return
+    _XIN_TICK[0] += 1
+    if _XIN_TICK[0] % 3:
+        return
+    th = threading.Thread(target=_xin_probe_once, daemon=True)
+    th.start()
+    th.join(2.0)   # 最多等 2s；阻塞就放弃本轮（下一轮再试）
+
 _STATS_LOCK = threading.Lock()
 
 
@@ -478,14 +690,16 @@ def stats_line(snap, verdict, d, silence):
     return ("[%s] frames=%d nonzero=%d maxL=%d maxR=%d k5w=%d | "
             "t_nz=%d t_max=%d l_max=%d r_max=%d | "
             "urb8ms=%d maxlat=%sms gc=%sms q=%d qmax=%d(%s) a3=%d hw=%sms(%d) dw=%sms(%d) | "
-            "判层=%s 本周期:投喂=%d 失败=%d 去重=%d 节流=%d 慢写=%d 相位重置=%d 静默=%.1fs" % (
+            "判层=%s 本周期:投喂=%d 失败=%d 去重=%d 节流=%d 慢写=%d 相位重置=%d 静默=%.1fs | "
+            "park=q%d rel=%d/s" % (
                 _t.strftime("%H:%M:%S"), snap["n"], snap["nz"], snap["ml"], snap["mr"], snap["kw"],
                 snap.get("tnz", 0), snap.get("tmax", 0), snap.get("lmax", 0), snap.get("rmax", 0),
                 snap.get("slow", 0), snap.get("maxlat", 0), snap.get("gcpause", 0),
                 snap.get("q", 0), snap.get("qmax", 0), snap.get("qcmd", ""), snap.get("a3", 0),
                 snap.get("hw", 0), snap.get("hwn", 0), snap.get("dw", 0), snap.get("dwn", 0),
                 verdict, d.get("_wq", 0), d.get("_wfail", 0), d.get("_dedup_hits", 0),
-                d.get("_throt", 0), d.get("_sloww", 0), d.get("_phase", 0), silence))
+                d.get("_throt", 0), d.get("_sloww", 0), d.get("_phase", 0), silence,
+                snap.get("park_q", 0), d.get("in_rel", 0)))
 
 
 def _stats_watcher():
@@ -500,6 +714,7 @@ def _stats_watcher():
     last_nz = 0
     last_flow = {}
     last_change_ts = _t.time()
+    _last_in_rel = [0]   # §27：上轮 IN 停驻放行计数（list 装避免 nonlocal）
     while True:
         _t.sleep(20)
         _g0 = _t.time()
@@ -507,8 +722,35 @@ def _stats_watcher():
         _gms = (_t.time() - _g0) * 1000.0
         with _STATS_LOCK:
             _STATS["gcpause"] = round(max(_STATS.get("gcpause", 0), _gms), 1)
+        if CFG.get("lat_profile"):
+            _lat_flush()   # §19.11：低频线程落盘（urb 线程绝不文件 I/O）
+        _xin_forensics()   # §19.7 取证加密：每 60s 一行 XInput 槽位表（低频线程）
+        if _CAP57:
+            try:
+                with open(os.path.join(_BASE, "cap57_full.log"), "a", encoding="utf-8") as f:
+                    for ms, raw in _CAP57:
+                        f.write("%04d %s\n" % (ms, raw.hex()))
+            except Exception:
+                pass
+            _CAP57.clear()   # ⚠ 必须原地清空：`= []` 会把模块名变成函数局部变量，整个线程 UnboundLocalError 崩溃（2026-11-22 实测，统计线程全灭的根因）
+        if _CAPX1_DONE[0] and _CAPX1:
+            try:
+                t0 = _CAPX1[0][1]
+                with open(os.path.join(_BASE, "capx1.log"), "w", encoding="utf-8") as f:
+                    for raw, ts in _CAPX1[:40]:
+                        # t57 快照取同刻最近的 0x57 三通道值做对齐（简化：直接记录时间戳）
+                        f.write("%.3f +%03dms %s\n" % (ts, int((ts - t0) * 1000), raw.hex()))
+            except Exception:
+                pass
+            _CAPX1.clear()   # ⚠ 同 _CAP57：原地清空，禁止 `= []` 重绑定（作用域炸弹）
         with _STATS_LOCK:
             snap = dict(_STATS)
+        if CFG.get("in_park"):
+            # §27 观测：停驻开启时每周期把健康度写进 diag.log（低频线程可文件 I/O）
+            _diag("[park-stat] in_park=%r rate=%r in_sent=%s in_rel=%s park_q=%s parked=%s" % (
+                CFG.get("in_park"), CFG.get("in_park_rate"),
+                snap.get("in_sent", 0), snap.get("in_rel", 0),
+                snap.get("park_q", 0), snap.get("in_parked", 0)))
         # 分类累计计数（P3）：把 HANDOFF 的「三种不震判别法」变成可读结论
         k = getattr(K5, "_inst", None)
         flow = {}
@@ -521,6 +763,8 @@ def _stats_watcher():
             last_change_ts = now
             d = {key: flow.get(key, 0) - last_flow.get(key, 0) for key in flow}
             last_flow = dict(flow)
+            d["in_rel"] = snap.get("in_rel", 0) - _last_in_rel[0]   # §27 IN 停驻放行速率
+            _last_in_rel[0] = snap.get("in_rel", 0)
             d_nz = snap["nz"] - last_nz
             last_nz = snap["nz"]
             last_n = snap["n"]
@@ -563,6 +807,122 @@ def _level_from_rms(rms, rotor=False):
     return min(255, int(round(out127 * 255.0 / 127.0)))
 
 
+# ---- 0x57 通道状态（D2/D3，2026-11-21）：瞬态判据的自适应基线 ----
+# 引擎 0x57 包率 125/s（滑窗 8 子帧 = 64ms，每包推进 8ms）。l/r 各维护最近
+# _57_WIN 包的整包 RMS 环形缓冲 + EMA 基线：打击是否"起手"不再用固定 1.15×
+# 比值，而是 delta 相对移动 std（审计 §6.3：delta > k×std 抢发，阈值自适应）——
+# 静音开局 std≈0 由绝对门限兜底，嘈杂持续段 std 大自动抬高，弱打击不再被
+# 底噪淹没。只服务合并模式；t 通道与回滚模式保持旧 1.15 规则逐字节不变。
+# decode_57 只被 urb 线程调用（单写者），无锁；测试用 _57_reset() 归零。
+_57_WIN = 16
+_57_STATE = {"l": {"ring": [], "ema": 0.0, "hold_until": 0.0, "latched": 0,
+                   "dc": 0.0, "lp": 0.0},
+             "r": {"ring": [], "ema": 0.0, "hold_until": 0.0, "latched": 0,
+                   "dc": 0.0, "lp": 0.0}}
+
+
+# ---- D5 + PCEN 前端（2026-11-22，k5_pcen=1 时替换 l/r 的映射链）----
+# 0x57 帧结构实测修正（CAP57 六包取证，01:24）：每包 = **8ms 全新音频**（每子帧
+# 1ms 切片，通道采样率 1kHz，125 包/s × 8ms = 实时率）——§4 的"一包=64ms"作废。
+# 因此 8 个子帧全是新样本：逐样本过「去直流(一阶均值跟踪) → 一阶低通(k5_lpf_hz)」
+# 后求本包 RMS（= 8ms 滤波包络），再走 PCEN 自适应增益映射。
+# PCEN（survey §PCEN / google audio-to-tactile）：norm = rms/(eps+慢均值)^alpha
+# ——相对最近床电平自适应归一，alpha<1 保留绝对层级（静床响床保序、动态范围压缩）；
+# out = floor + (255-floor)·tanh(norm/nmax) —— 软压缩，重打击渐近 255 不硬裁。
+# t 通道**永远走旧路径**（trig_force/trig_rattle 标定依赖，同 D1 先例）。
+def _pcen_level(rms_f, ema_slow, alpha=None):
+    """PCEN 自适应增益映射：滤波 RMS + 通道慢均值 → 0..255。
+    双指数（对标官方 fusion+hpss 双路）：床用 k5_pcen_alpha(0.9，平滑自适应)，
+    瞬态用 k5_pcen_alpha_hit(0.5，保留绝对对比度——打击才有"打"感)。
+    例（alpha_hit=0.5, nmax=6）：静床(±10)→~92，床上起手(尾帧30)→~187；
+    响床(±40)→~105，响床起手(尾帧80)→~228，极限(尾帧120)→~238。"""
+    if rms_f < CFG["threshold"]:
+        return 0
+    a = alpha if alpha is not None else float(CFG.get("k5_pcen_alpha", 0.9))
+    a = min(1.0, max(0.3, a))
+    nmax = max(0.5, float(CFG.get("k5_pcen_nmax", 6.0)))
+    eps = max(0.1, float(CFG.get("k5_pcen_eps", 1.0)))
+    norm = rms_f / (eps + max(0.0, ema_slow)) ** a
+    floor = min(254.0, max(0.0, float(CFG.get("k5_floor", 60))))
+    out = floor + (255.0 - floor) * _m.tanh(max(0.0, norm) / nmax)
+    out *= CFG["strength"] / 100.0
+    knee = min(254.0, max(1.0, float(CFG.get("k5_knee", 215))))
+    if out > knee:
+        out = knee + (255.0 - knee) * _m.tanh(
+            (out - knee) / max(1.0, 255.0 - knee))
+    return max(0, min(255, int(round(out))))
+
+
+def _pcen_channel(ch, vals):
+    """k5_pcen=1 的 l/r 单通道：逐样本去直流+低通 → 包络 RMS → 瞬态(自适应+闩锁)
+    → PCEN 映射。状态复用 _57_STATE[ch]（ring/ema/hold 与旧路径共享，模式切换
+    后 ~200ms 内重新收敛）；dc/lp 为滤波器状态。"""
+    st = _57_STATE[ch]
+    now = _t.time()
+    dc = st.get("dc", 0.0)
+    lp = st.get("lp", 0.0)
+    a_lp = 1.0 - _m.exp(-2.0 * _m.pi * float(CFG.get("k5_lpf_hz", 100.0)) / 1000.0)
+    g_dc = float(CFG.get("k5_dc_g", 0.005))
+    filt = []
+    for x in vals:
+        dc += g_dc * (x - dc)          # 直流跟踪（去直流 = 减去慢均值）
+        lp += a_lp * ((x - dc) - lp)   # 一阶低通（转子对 >~200Hz 不响应）
+        filt.append(lp)
+    st["dc"], st["lp"] = dc, lp
+    rms8 = (sum(v * v for v in filt) / max(1, len(filt))) ** 0.5
+    rms2 = ((filt[-1] ** 2 + filt[-2] ** 2) / 2.0) ** 0.5 if len(filt) >= 2 else rms8
+    # 播种慢均值：首个非静音包直接用当前电平起步——否则 ema≈0 时 norm=裸 rms，
+    # tanh(nmax 刻度) 全饱和 → 开机 1~2 秒爆冲到 200+（2026-11-22 实测踩到）
+    if not st.get("ema") and rms8 > 0:
+        st["ema"] = rms8
+    a = _pcen_level(rms8, st.get("ema", 0.0))
+    if len(filt) < 2:
+        return a
+    # ---- 瞬态（与旧路径同一套自适应规则/闩锁，域换为滤波 RMS）----
+    ema = st["ema"]
+    if now < st["hold_until"]:
+        ring = st["ring"]
+        ring.append(rms8)
+        if len(ring) > _57_WIN:
+            del ring[0]
+        alpha_e = max(0.005, min(0.5, float(CFG.get("k5_ema_alpha", 0.04))))
+        st["ema"] = ema + alpha_e * (rms8 - ema)
+        latched = st["latched"]
+        return latched if latched > a else a
+    ring = st["ring"]
+    sd = 0.0
+    if len(ring) >= 4:
+        mu = sum(ring) / len(ring)
+        sd = (sum((x - mu) ** 2 for x in ring) / len(ring)) ** 0.5
+    hit = ((rms2 - ema) > max(float(CFG.get("k5_transient_floor", 3.0)),
+                              float(CFG.get("k5_transient_k", 2.5)) * sd)
+           and rms2 > rms8)
+    ring.append(rms8)
+    if len(ring) > _57_WIN:
+        del ring[0]
+    alpha_e = max(0.005, min(0.5, float(CFG.get("k5_ema_alpha", 0.04))))
+    st["ema"] = ema + alpha_e * (rms8 - ema)
+    if hit:
+        b = _pcen_level(rms2, st.get("ema", 0.0),
+                        alpha=float(CFG.get("k5_pcen_alpha_hit", 0.5)))
+        if b > a:
+            st["hold_until"] = now + float(CFG.get("k5_transient_hold_ms", 140)) / 1000.0
+            st["latched"] = b
+            return b
+    return a
+
+
+def _57_reset():
+    """归零通道基线（测试隔离用；运行期不需要）"""
+    for st in _57_STATE.values():
+        st["ring"] = []
+        st["ema"] = 0.0
+        st["hold_until"] = 0.0
+        st["latched"] = 0
+        st["dc"] = 0.0
+        st["lp"] = 0.0
+
+
 def decode_57(payload):
     # 实测布局（无 flags 字节！）：24B = 8子帧×3B（trigger,left,right），第 25B 是填充
     # 线上编码 i8+128（0x80=0）。帧结构：[5A A5 57 len pkgCount][24样本+填充][checksum]
@@ -581,20 +941,63 @@ def decode_57(payload):
     def rms(vals):
         return (sum(v * v for v in vals) / len(vals)) ** 0.5
 
-    def lv1(vals, rotor=False):
+    def lv1(vals, rotor=False, ch=None):
         """整包 RMS 给"稳"，最近两子帧给"快"。
 
-        一个 0x57 包 = 8 子帧 = 64ms 音频。只取整包 RMS 时，打击的起手会被
-        早先那几帧静音摊薄，听感上就是"慢半拍"。这里再算一次最后 16ms 的 RMS，
-        只有它明显更大（起手瞬间）才采纳—— sustain 段不受影响，不会被系统性抬高。
+        一个 0x57 包 = 8 子帧 = 64ms 音频（包率 125/s 滑窗，每包推进 8ms）。只取
+        整包 RMS 时，打击的起手会被早先那几帧静音摊薄，听感上就是"慢半拍"。
+        这里再算一次最后 16ms 的 RMS，判定为"起手"才采纳——sustain 段不受影响。
+        "起手"判定按模式分三路：
+          - 合并模式 + k5_transient_adaptive=1（D3 自适应）：rb-ema >
+            max(k5_transient_floor, k5_transient_k×移动std)，全部在**原始 RMS 域**
+            （映射域带 floor，比值被压向 1，比例式会漏判——test_rotor_gain 判别体）。
+            基线判定后才更新，当前帧不污染自己的判据。
+          - 合并模式 + k5_transient_adaptive=0 或无通道状态：固定 1.15×（D1 过渡态）。
+          - 其余（t 通道 / 回滚模式）：固定 1.15×（旧版逐字节一致）。
         """
         a = _level_from_rms(rms(vals), rotor)
         if len(vals) >= 2:
             if rotor and CFG.get("k5_rotor_gain"):
-                # 转子合并模式：瞬态判定固定在原始 RMS 域（rb > ra*1.15）。
-                # 转子曲线带 floor，映射后比值被压缩，1.15 若在映射域比较会漏判起手。
-                # （旧路径保持映射域比较 = 旧版逐字节一致，扳机标定不受影响）
                 ra, rb = rms(vals), rms(vals[-2:])
+                st = _57_STATE.get(ch) if CFG.get("k5_transient_adaptive", 1) else None
+                if st is not None:
+                    now = _t.time()
+                    ema = st["ema"]
+                    ring = st["ring"]
+                    # 闩锁期（12-21 断联根修）：命中后 k5_transient_hold_ms 内返回锁存
+                    # 电平，衰减尾巴不再产生新电平——否则滑窗 8 包各给一个递减电平，
+                    # 每次打击 7~8 次写，音乐鼓点密集时写入率冲到 16/s，超 DPC 预算
+                    # （12.5/s 实测稳定线）→ 引擎写超时弃流 → 手柄反复断联。
+                    # 闩锁期间只更新基线，不做起手判定（鼓点间隔 <140ms 的第二下被
+                    # 掩盖是预算换来的，硬间隔与令牌桶仍然生效）。
+                    if now < st["hold_until"]:
+                        ring.append(ra)
+                        if len(ring) > _57_WIN:
+                            del ring[0]
+                        alpha = max(0.005, min(0.5, float(CFG.get("k5_ema_alpha", 0.04))))
+                        st["ema"] = ema + alpha * (ra - ema)
+                        latched = st["latched"]
+                        return latched if latched > a else a
+                    if len(ring) >= 4:
+                        mu = sum(ring) / len(ring)
+                        sd = (sum((x - mu) ** 2 for x in ring) / len(ring)) ** 0.5
+                    else:
+                        sd = 0.0
+                    hit = ((rb - ema) > max(float(CFG.get("k5_transient_floor", 3.0)),
+                                            float(CFG.get("k5_transient_k", 2.5)) * sd)
+                           and rb > ra)
+                    ring.append(ra)
+                    if len(ring) > _57_WIN:
+                        del ring[0]
+                    alpha = max(0.005, min(0.5, float(CFG.get("k5_ema_alpha", 0.04))))
+                    st["ema"] = ema + alpha * (ra - ema)
+                    if hit:
+                        b = _level_from_rms(rb, rotor)
+                        if b > a:
+                            st["hold_until"] = now + float(CFG.get("k5_transient_hold_ms", 140)) / 1000.0
+                            st["latched"] = b
+                            return b
+                    return a
                 if rb > ra * 1.15:
                     b = _level_from_rms(rb, rotor)
                     if b > a:
@@ -605,7 +1008,10 @@ def decode_57(payload):
                     return b
         return a
 
-    return lv1(tv), lv1(lv, True), lv1(rv, True)
+    if CFG.get("k5_pcen"):
+        # D5+PCEN 前端：仅 l/r；t 永远旧路径（trig 标定）
+        return lv1(tv), _pcen_channel("l", lv), _pcen_channel("r", rv)
+    return lv1(tv), lv1(lv, True, "l"), lv1(rv, True, "r")
 
 
 class K5:
@@ -685,6 +1091,10 @@ class K5:
         self._last_nz = (0.0, 0, 0)
         self._trig_mode = 1
         self._level_now = (0, 0)
+        # 去重基准换代（11-21：判据改用 _last + 死区）后必须同步复位：新写进程
+        # 会把设备重新 init（清电平），若基准还留着旧值，同电平会被一直去重掉。
+        self._sent_level = (0, 0)
+        self._prev_lv = None      # 上一帧电平（上升沿判据），新链路从零开始
         self._last_rumble_ts = _t.time()
         _tf = getattr(self, "_tfg", None)
         if _tf is not None:
@@ -824,9 +1234,7 @@ class K5:
                 if (_now - self._trig_burst_ts > _keep
                         or _now - self._last_rumble_ts > 2.0
                         or _rotor_idle > 1.5):
-                    _back = [k5_trigger_rest(1)]
-                    if CFG.get("rt_mode") == "mirror":
-                        _back.append(k5_trigger_rest(2))
+                    _back = [k5_trigger_rest(1), k5_trigger_rest(2)]  # 兜底回落永远双侧
                     with self._pend_lock:
                         # 队列里可能还压着未发出的爆发帧，必须先清掉，
                         # 否则「先回落、再补一发爆发」会把扳机又设回 mode 2。
@@ -847,48 +1255,70 @@ class K5:
                     pend = self._trig_q.pop(0)
             if pend is None:
                 continue
-            # ---- DPC 节流（令牌桶版）----
-            # 旧版是硬性「每 80ms 一帧」：音源起手时，新电平最多要等满一个周期
-            # 才发出去，听感就是"慢半拍"。改成令牌桶后：
-            #   · 长期速率仍是 12.5 帧/s（1/min_iv），不碰 DPC 危险区
-            #   · 空闲攒下的令牌允许"立刻补一帧"，起手延迟从 ≤80ms 降到 ≤硬间隔
-            #   · 大跳变（打击）额外给一次抢发资格，欠账在后面几格里偿还
-            #   · 硬间隔（默认 28ms）永远生效，防两帧背靠背把驱动卡死
+            _t3p = _t.perf_counter()   # lat_profile: 取出 pend = t3
+            _pt0 = getattr(self, "_pend_t", None) if CFG.get("lat_profile") else None
+            # ---- DPC 节流（令牌桶版，2026-11-21 修：桶必须是权威）----
+            # 历史：15:0x 加令牌桶是为了"起手别等满 80ms"。但旧实现里 allow_burst
+            # 直接跳过令牌检查、只受 hard_iv(28ms) 约束 —— 音频一响，几乎每帧都够得上
+            # "跳变"，节流形同虚设。2026-11-21 12:2x 用 k5_probe.log 复核：
+            #   有声窗口平均 27.6 写/s、峰值 4 写/100ms（=40 写/s = 1/hard_iv）
+            # 而 27 写/s 正是当年把引擎写超时、手柄冻结的那一档 —— 也就是说
+            # 界面上那张"写入预算"表长期只是个装饰，真实写入早就在危险区跑。
+            #
+            # 现在任何一次写都必须真的花掉一格额度：
+            #   · 额度只由"距上次写过去多久"累积，容量 1 格 = 最多抢发一帧
+            #   · 不许负欠账（欠账 = 长期速率可以超预算，等于没限）
+            #   · hard_iv 只作安全地板，不再是绕过预算的通道
+            # 起手不因此变慢：安静/节拍间隙会把额度攒满，起手那一帧照样立刻走；
+            # 预算紧张时靠 k5_dead_attack/release 把无效写入挡在入队之前（见 rumble）。
             # 防御：离线回归用 K5.__new__ 造对象（不走 __init__），缺字段会让
             # 写线程第一帧就抛 AttributeError 而死——三套用例同时挂就是这么来的。
             if not hasattr(self, "_tokens"):
                 self._tokens, self._tok_at = 1.0, 0.0
-                self._tok_cap, self._last_write_at = 1.6, 0.0
+                self._tok_cap, self._last_write_at = 1.0, 0.0
                 self._sent_level = (0, 0)
+            cap = float(CFG.get("k5_tok_cap", 1.0))
             min_iv = CFG.get("k5_min_iv", self._k5_min_iv)
+            span = max(min_iv, 0.02)
             hard_iv = CFG.get("k5_hard_iv", 0.028)
             now = _t.time()
             if self._tok_at <= 0:
                 self._tok_at = now
-            self._tokens = min(self._tok_cap,
-                               self._tokens + (now - self._tok_at) / max(min_iv, 0.02))
+            self._tokens = min(cap, self._tokens + (now - self._tok_at) / span)
             self._tok_at = now
-            jump = 0
+            jump_up = 0
             if len(pend) > 6 and pend[3] == 0x12:
-                jump = max(abs(pend[5] - self._sent_level[0]),
-                           abs(pend[6] - self._sent_level[1]))
-            wait = hard_iv - (now - self._last_write_at)
-            # 抢发阈值跟模式走（D1，2026-11-21）：合并曲线的起手电平（66~95）比
-            # 旧两级（95~117）低，70 会漏掉近半起手 → 排队等令牌桶（实测中位 +10ms）。
-            # 旧模式保持 70 不动，关掉合并增益 = 完整旧行为。
+                jump_up = max(pend[5] - self._sent_level[0],
+                              pend[6] - self._sent_level[1])
             burst_thr = (CFG.get("k5_jump_bypass_merged", 40) if CFG.get("k5_rotor_gain")
                          else CFG.get("k5_jump_bypass", 70))
-            allow_burst = jump >= burst_thr
-            if not allow_burst:
-                wait = max(wait, (1.0 - self._tokens) * min_iv)
+            # 起手可以"借一格"：额度刚好用尽时，起手不该再等一整格（那就是"慢半拍"）。
+            # 借用严格有界：同时只能欠一格，且额度攒回满格前不许再借 —— 长期速率不变。
+            onset = jump_up >= burst_thr
+            if self._tokens >= 1.0:
+                self._borrow = False
+            wait = hard_iv - (now - self._last_write_at)
+            if self._tokens < 1.0:
+                if onset and not getattr(self, "_borrow", False):
+                    self._borrow = True          # 借这一次，下面照常扣成负额度
+                else:
+                    wait = max(wait, (1.0 - self._tokens) * span)
             if wait > 0:
                 _t.sleep(min(wait, 0.12))
                 self._throt += 1
-            # 欠账（抢发用掉的额度）允许为负，但最多欠一格
+                # 睡掉的这段时间同样在攒额度，不结算就等于白睡一格
+                now = _t.time()
+                self._tokens = min(cap, self._tokens + (now - self._tok_at) / span)
+                self._tok_at = now
             self._tokens = max(-1.0, self._tokens - 1.0)
+            _t4p = _t.perf_counter()   # lat_profile: 节流睡完、发车前 = t4
             t0 = _t.time()
             n = self._k5_send(pend)
-            cost = _t.time() - t0
+            cost = _t.time() - t0      # lat_profile: t5-t4（管道写耗时）
+            if CFG.get("lat_profile") and _pt0 is not None:
+                _LAT_WR.append((round((_t3p - _pt0) * 1000.0, 1),
+                                round((_t4p - _t3p) * 1000.0, 1),
+                                round(cost * 1000.0, 2)))
             if n and n > 0:
                 self.writes += 1
                 self._wq += 1
@@ -939,15 +1369,72 @@ class K5:
                 high = min(255, int(high * CFG["boost_x"] + CFG["boost_add"]))
         self.boosted_max = max(self.boosted_max, low, high)
         self._last_rumble_ts = now  # 流活性信号（去重前刷新，防误归零）
-        # TTL 去重：写进程/设备状态失步时最多 TTL 秒就会强制重发一帧，自愈恢复震动
-        if (low, high) == self._last and (now - self._last_sent_at) < self._RUMBLE_TTL:
-            self._dedup_hits = getattr(self, "_dedup_hits", 0) + 1
-            return
+        # ---- 入队判据（2026-11-21 改）：死区分上升/下降，不再"完全相等才发" ----
+        # 为什么必须分：写入预算是硬约束（12.5 写/s），0x57 却是 125 帧/s 的滑窗，
+        # 电平几乎每帧都在动。旧判据"完全相等才去重"= 每帧都算新值 → 预算全烧在
+        # 1~2 点的抖动上，真起手反而排不上队（这正是"调到 0.03 才够快"的原因）。
+        # ERM 有机械惯性：上升沿决定手感（必须快），下降沿落在惯性里（可合并）。
+        base = self._last if self._last else (0, 0)
+        dl = low - base[0]
+        dr = high - base[1]
+        step = max(abs(dl), abs(dr))
+        # "上升沿"看的是**包络此刻在不在涨**（和上一帧比），不是"比上次写出的值高"。
+        # 差别很关键：连击时第二下峰值 238、第一下 245 —— 比上次写出的值低 7 点，
+        # 但包络明明刚从 120 冲上来。按旧判据会被 release 大死区合并掉，
+        # 转子不重新起转，连击听感就是"糊成一片"（21 号实测 184ms 那两拍就是它）。
+        prev = getattr(self, "_prev_lv", None) or base
+        rising = (low > prev[0]) or (high > prev[1])
+        self._prev_lv = (low, high)
+        dead = float(CFG.get("k5_dead_attack" if rising else "k5_dead_release",
+                             6 if rising else 22))
+        # 大跳变（断崖式下降，如枪声尾巴）不参与合并，必须立刻发
+        burst_thr = (CFG.get("k5_jump_bypass_merged", 40) if CFG.get("k5_rotor_gain")
+                     else CFG.get("k5_jump_bypass", 70))
+        if step >= burst_thr:
+            dead = 0.0
+        if step < dead:
+            idle = now - self._last_sent_at
+            # 非零电平：按 k5_refresh_ms 保活重发（低音量/长持续段靠它，否则转子停）。
+            # 零电平：只保留 _RUMBLE_TTL（1s）一次的兜底，不白白喂 0。
+            keep = (float(CFG.get("k5_refresh_ms", 120)) / 1000.0
+                    if (low or high) else self._RUMBLE_TTL)
+            if idle < keep:
+                self._dedup_hits = getattr(self, "_dedup_hits", 0) + 1
+                return
         self._last = (low, high)
         self._last_sent_at = now
         self._level_now = (low, high)
         with self._pend_lock:
             self._pend = [0x03, 0x5A, 0xA5, 0x12, 0x04, low, high]  # 非阻塞入队
+        self._pend_t = _t.perf_counter()   # lat_profile: pend 入队时刻（t3 之前的队龄基准）
+
+    def _route_sides(self, side=1):
+        """扳机写入侧选择（2026-11-22 双扳机调查定案）。
+
+        trig_route=1（按压跟随，引擎同款机制）：读输入桥快照里 k5 自己的
+        扳机按压量——左≥阈值→侧1，右≥阈值→侧2，双按→双侧，无按压→侧2
+        （引擎默认右：无按压时右扳机波形亮）。桥不可用时同样回落侧2，
+        与引擎的"设备无按压"状态保持一致。
+        trig_route=0：旧逻辑（mirror 双侧 / 指定单侧）。
+        """
+        if CFG.get("trig_route"):
+            thr = max(1, int(CFG.get("trig_route_thr", 45) or 45))
+            try:
+                snap = xinput_bridge._INST._snap if xinput_bridge._INST else None
+            except Exception:
+                snap = None
+            if snap is not None:
+                sides = []
+                if snap[1] >= thr:      # bLeftTrigger
+                    sides.append(1)
+                if snap[2] >= thr:      # bRightTrigger
+                    sides.append(2)
+                if sides:
+                    return sides
+            return [2]
+        if CFG.get("rt_mode") == "mirror":
+            return [1, 2]
+        return [side]
 
     def trigger(self, side, mode, start=0, p1=1, p2=1, p3=1, match=0):
         """0x51 SetForceTrigger：state-change 才发（效果在 k5 端保持，无需逐帧刷）
@@ -965,9 +1452,8 @@ class K5:
         # mode 2 是瞬时打击效果，记录时刻供 _writer 的独立回落兜底使用；
         # 没有它，一旦引擎挂起、0x57 停发，扳机会永久停在爆发态。
         self._trig_burst_ts = now if mode == 2 else 0.0
-        frames = [k5_force_trigger(side, mode, start, p1, p2, p3, match)]
-        if CFG.get("rt_mode") == "mirror" and side == 1:
-            frames.append(k5_force_trigger(2, mode, start, p1, p2, p3, match))
+        frames = [k5_force_trigger(s, mode, start, p1, p2, p3, match)
+                  for s in self._route_sides(side)]
         with self._pend_lock:
             self._trig_q.extend(frames)
         # 注意：不再重置 rumble 去重（_trig_q 独立队列，0x12 帧不会被顶掉）
@@ -979,9 +1465,9 @@ class K5:
         也顺便把去重状态清掉，让后续真正的状态切换不被挡。"""
         if self._proc is None:
             return
-        frames = [k5_trigger_rest(1)]
-        if CFG.get("rt_mode") == "mirror":
-            frames.append(k5_trigger_rest(2))
+        # 回落永远双侧：路由模式下非按压侧从未被驱动，多一条 rest 无害；
+        # 只回落单侧会留下"另一侧还挂着上一个效果"的隐患（路由切换瞬间）。
+        frames = [k5_trigger_rest(1), k5_trigger_rest(2)]
         with self._pend_lock:
             # mirror 下一条爆发会生成左右两帧；右帧可能还压在队列里。
             # 若只往队首插回落，发送顺序会变成「回落→回落→残留爆发」，
@@ -1004,7 +1490,7 @@ class K5:
         if self._proc is None:
             return
         force = int(max(0, min(255, force)))
-        sides = (1, 2) if CFG.get("rt_mode") == "mirror" else (1,)
+        sides = self._route_sides()
         frames = [(k5_force_trigger(s, 0) if force <= 0 else k5_damp_frame(s, force))
                   for s in sides]
         self._trig_mode = 1 if force > 0 else 0
@@ -1022,7 +1508,7 @@ class K5:
             return
         p2 = int(max(1, min(255, p2)))
         p3 = int(max(1, min(255, p3)))
-        sides = (1, 2) if CFG.get("rt_mode") == "mirror" else (1,)
+        sides = self._route_sides()
         frames = [k5_force_trigger(s, 2, 0, 1, p2, p3) for s in sides]
         self._trig_mode = 2
         self._trig_burst_ts = 0.0        # 不走旧的固定时长兜底，由 _tr_tick 管
@@ -1091,6 +1577,11 @@ class Apex6Virtual:
     def on_out(self, data, ep=None):
         # ep1 = XInput 手柄端点：游戏/应用的震动指令直通 k5（无需音乐！）
         if ep == 1 and len(data) >= 6 and data[0] == 0x00 and data[1] == 0x08:
+            # 通道画像捕获（2026-11-22 双扳机调查）：全量 12B + 与 0x57 t/l/r 对齐
+            if len(_CAPX1) < 40:
+                _CAPX1.append((bytes(data[:12]), _t.time()))
+            elif _CAPX1 and not _CAPX1_DONE[0]:
+                _CAPX1_DONE[0] = True
             # xusb22 震动报文 [00 08 LT RT ...]：字节 3/4 = 左/右马达 0-255
             lt, rt = data[3], data[4]
             if self.k5:
@@ -1135,11 +1626,20 @@ class Apex6Virtual:
             # （2026-11-14 定案根因：返回 2 值 vs 调用方解包 3 值 →
             #  "controller rejected 100 consecutive realtime output frames"）
             try:
+                _t0p = _t.perf_counter() if CFG.get("lat_profile") else 0.0
+                if len(_CAP57) < 250 and any(b != 0x80 for b in payload[:24]):
+                    _CAP57.append((round((_t.time() % 100) * 1000), bytes(data[3:5]) + bytes(payload)))  # (ms, len+seq+全payload) 按压门控实验
                 t, l, r = decode_57(payload)
+                _t1p = _t.perf_counter() if _t0p else 0.0
             except Exception as e:
                 print("[out #%d] 0x57 decode err: %r payload=%s" %
                       (self.reports, e, payload[:12].hex()), flush=True)
                 t, l, r = 0, 0, 0
+                _t0p = _t1p = 0.0
+            _gap_s = _t.time() - _STATS.get("t57", 0.0)
+            if 0.5 < _gap_s < 600:
+                _diag("0x57 流恢复：中断 %.0fms" % (_gap_s * 1000.0))
+            _STATS["t57"] = _t.time()
             with _STATS_LOCK:
                 _STATS["n"] += 1
                 if l or r or t:
@@ -1214,6 +1714,10 @@ class Apex6Virtual:
                 lo = max(l, 0)
                 hi = max(r, 0)
                 self.k5.rumble(lo, hi)
+                if _t0p:
+                    # t2 = rumble 返回后（judge+trig 层+入队全在内）
+                    _LAT_URB.append((round((_t1p - _t0p) * 1e6, 1),
+                                     round((_t.perf_counter() - _t1p) * 1e6, 1)))
         elif cmd in (0xA1, 0xA3, 0xA4):
             # 配置协议。帧格式（实测往返确认）：
             #   请求 = 5A A5 cmd [len u8] [payload len B] …零填充到 32B（sum@[31]）
@@ -1304,11 +1808,48 @@ class Apex6Virtual:
         self.on_out(data, ep=ep)
         return 0, len(data)
 
+    def _bridge_report(self):
+        """物理手柄的真实输入（20B Xbox360 报告）；桥未启用/未就绪时返回 None。"""
+        global _ENGINE_SEEN
+        if xinput_bridge is None:
+            return None
+        # 冷启动闸门（2026-11-21 实测事故，务必保留）：
+        #   引擎 attach 的那一刻，如果输入端点返回的是一份**恒定不变**的报告
+        #   （真输入在没人碰手柄时就是全零），引擎不会进入流模式——此后 frames
+        #   永远为 0，只剩 client connected 在刷，整条链路等于假死。
+        #   而引擎**已经在流**的时候热切换到真输入，则完全正常（实测 125 帧/s 不变）。
+        # 所以顺序必须是：假半扣先撑着 → 看到引擎真的开始发 0x57 帧 → 再永久接管。
+        # 一旦接管就不再回退（防止引擎偶发抖动时来回切造成振荡）。
+        if not _ENGINE_SEEN and _STATS.get("n", 0) > 50:
+            _ENGINE_SEEN = True
+        if not _ENGINE_SEEN:
+            return None
+        try:
+            return xinput_bridge.current_report(CFG.get)
+        except Exception:
+            return None
+
     def bulk_in(self, ep, length):
         if ep == 0x01:  # MI_00 XInput IN (0x81)：xusb22 需要 20B Xbox360 格式报告
+            # ⚠【2026-11-22 10:0x 事故存档，别再试】IN 回报限速（sleep 2.5ms）
+            # 被否决：宿主会管线化多个 IN urb，urb 线程串行处理时每个挂起的
+            # urb 睡 2.5ms → 延迟按管线深度相乘 → OUT 写饿死 → 引擎
+            # "HID write suspended after repeated timeouts"。正确做法已于
+            # 同日 §27 落地：urb 停驻式架构（本文件 _urb_loop 的 in_park 分支）
+            # ——IN urb 入队、urb 线程立刻返回读下一个请求（OUT 零新增延迟），
+            # 独立释放线程按节拍补发应答。本函数只在"放行的一刻"被调用。
+            with _STATS_LOCK:
+                _STATS["in_sent"] = _STATS.get("in_sent", 0) + 1
             # 虚拟 6Pro 输入数据注入（22:5x 用户澄清：引擎需要看到控制器有输入数据
             # 才保持活跃——没输入数据引擎就"不管"这台设备，扳机阻力等不恢复）。
             # 用 LT 扳机模拟量代替按键：每 0.5s 半扣一次（按键位=零，不干扰应用）。
+            # 优先：物理手柄真实输入（input_bridge=1 时）。字段与 XINPUT_GAMEPAD
+            # 一一对应，直填不换算；体感不在这里管（空间站/社区映射已把它变成摇杆）。
+            _br = self._bridge_report()
+            if _br:
+                return 0, _br
+            # 回落：假半扣。桥关掉、桥还没扫到物理手柄、或物理手柄拔了都会走到这里
+            # ——宁可"假扮有人"，也不能让这台设备看起来没人（引擎会因此不管它）。
             pressed = (int(_t.time() * 2) % 2) == 0
             rep = bytearray(20)
             rep[0], rep[1] = 0x00, 0x14
@@ -1340,6 +1881,19 @@ def usb_device_struct(busid):
     return bytes(b)
 
 
+class _ParkQ:
+    """ep1 IN urb 停驻队列（§27 回报率真限速）。
+
+    10:0x 事故否决的是"urb 线程内 sleep"——本类配合 _park_releaser 实现停驻式：
+    urb 线程只入队（微秒级），由独立释放线程按节拍应答。生命周期 = 一次
+    _urb_loop（一次 import），随连接结束 stop.set()，不存在跨连接污染。
+    """
+    def __init__(self):
+        self.q = []                    # (seqnum, tlen, arrive_ts)
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+
+
 class UsbIpServer:
     def __init__(self, dev, port):
         self.dev = dev
@@ -1361,6 +1915,10 @@ class UsbIpServer:
 
     def _client(self, conn):
         print("[usbip] client connected", flush=True)
+        park = None   # 本连接的停驻对象——⚠ 绝不能放 self 上：app 守护每秒探测
+                      # 3241 端口，探测连接退出时的 finally 曾把活跃 urb 连接的
+                      # 释放线程杀掉（self._park 共享 → 停驻 urb 永不释放 → 内核
+                      # IN 队列堵死 → 输入管线死，13:29 实测第一现场）。
         try:
             while True:
                 hdr = self._recv(conn, 8)
@@ -1372,7 +1930,7 @@ class UsbIpServer:
                 elif cmd == 0x8003:
                     busid = self._recv(conn, 32).split(b"\x00")[0].decode()
                     self._import(conn, ver, busid)
-                    self._urb_loop(conn)
+                    park = self._urb_loop(conn)
                     break
                 else:
                     print("[usbip] unknown cmd 0x%04X" % cmd, flush=True)
@@ -1380,6 +1938,8 @@ class UsbIpServer:
         except Exception as e:
             print("[usbip] client error:", e, flush=True)
         finally:
+            if park is not None:   # 只停自己连接的释放线程（异常退出路径兜底）
+                park.stop.set()
             conn.close()
 
     def _devlist(self, conn, ver):
@@ -1402,8 +1962,57 @@ class UsbIpServer:
             buf += chunk
         return buf
 
+    def _park_put(self, park, seqnum, tlen):
+        """IN urb 入停驻队列；满则返回 False（调用方降级即时应答=安全阀）。"""
+        maxq = max(4, int(CFG.get("in_park_maxq", 32) or 32))
+        with park.lock:
+            if len(park.q) >= maxq:
+                return False
+            park.q.append((seqnum, tlen, _t.time()))
+            return True
+
+    def _park_releaser(self, conn, park):
+        """IN 停驻释放线程（§27）：按 in_park_rate 节拍给停驻的 ep1 IN 补发应答。
+
+        OUT 与其它端点从不经过这里——10:0x 事故的"管线×延迟→OUT 饿死"路径在
+        结构上不存在。节拍每轮读 CFG（热改速率即时生效）；队列空时短暂让出。
+        最坏排队 = maxq × 1/rate ≈ 32 × 1.7ms ≈ 53ms << 引擎 250ms 读超时。
+        """
+        print("[park] releaser start in_park=%r rate=%r" % (
+            CFG.get("in_park"), CFG.get("in_park_rate")), flush=True)
+        err_n = 0
+        while not park.stop.is_set():
+            with park.lock:
+                item = park.q.pop(0) if park.q else None
+            if item is None:
+                park.stop.wait(0.0017)
+                continue
+            seqnum, tlen, _ts = item
+            try:
+                status, out = self.dev.bulk_in(0x01, tlen)
+                ret = struct.pack(">IIIIIiiiii8x", 0x00000003, seqnum, 0, 0, 0,
+                                  status, len(out), 0, -1, 0)
+                with self._send_lock:
+                    conn.sendall(ret + out)
+                with _STATS_LOCK:
+                    _STATS["in_rel"] = _STATS.get("in_rel", 0) + 1
+                    _STATS["park_q"] = len(park.q)
+            except OSError as e:
+                # 连接已断（重挂/结束）。诊断期留一行——10053 风暴时的唯一线索。
+                print("[park] conn closed: %r" % (e,), flush=True)
+                return
+            except Exception as e:
+                err_n += 1
+                if err_n <= 3:
+                    print("[park] release err #%d: %r" % (err_n, e), flush=True)
+            park.stop.wait(1.0 / max(50, int(CFG.get("in_park_rate", 600) or 600)))
+        print("[park] releaser exit", flush=True)
+
     def _urb_loop(self, conn):
         seq_log = []
+        park = _ParkQ()
+        threading.Thread(target=self._park_releaser, args=(conn, park),
+                         daemon=True, name="in-park-rel").start()
         while True:
             # 到达延迟测量：hdr 等待=客户端(内核VHCI)提交 urb 的延迟；data 等待=
             # 第二段(TCP 分段/Nagle×延迟ACK 死锁)的延迟。引擎写超时=这两段的和。
@@ -1416,7 +2025,7 @@ class UsbIpServer:
                     _STATS["hwn"] = _STATS.get("hwn", 0) + 1
             if not hdr:
                 print("[usbip] URB connection closed", flush=True)
-                return
+                return park
             (command, seqnum, devid, direction, ep,
              tflags, tlen, sframe, npkts, interval) = struct.unpack(">IIIIIiIIII", hdr[:40])
             setup = hdr[40:48]
@@ -1430,6 +2039,24 @@ class UsbIpServer:
                         _STATS["dwn"] = _STATS.get("dwn", 0) + 1
 
             if command == 0x00000002:
+                # unlink：目标 urb 停驻中才需要处理——按协议摘除并给目标回
+                # RET_SUBMIT(-ECONNRESET)；不在队列说明早已应答，维持旧行为。
+                try:
+                    target = struct.unpack(">I", hdr[20:24])[0]
+                except struct.error:
+                    target = None
+                if target is not None:
+                    with park.lock:
+                        for k, (sq, _tl, _ts) in enumerate(park.q):
+                            if sq == target:
+                                del park.q[k]
+                                break
+                        else:
+                            target = None
+                    if target is not None:
+                        with self._send_lock:
+                            conn.sendall(struct.pack(">IIIIIiiiii8x", 3, target, 0, 0, 0,
+                                                     -104, 0, 0, -1, 0))
                 with self._send_lock:
                     conn.sendall(struct.pack(">IIIIIiiiii8x", 3, seqnum, 0, 0, 0, 0, 0, 0, -1, 0))
                 continue
@@ -1445,8 +2072,15 @@ class UsbIpServer:
                 status, n = self.dev.bulk_out(ep, data)
                 out = b""
             else:
-                # 即时应答（golden 行为）：引擎的 HID 读超时只有 250ms，
-                # 挂起/延迟应答会触发 "hid timed out after 250ms" + 写挂起
+                # IN 应答（golden 行为的 §27 演进）：ep1 XInput IN 且停驻启用 →
+                # 入停驻队列，urb 线程立刻回去读下一个请求（OUT 零新增延迟），
+                # 由释放线程按节拍应答。队列满=降级即时应答（安全阀）。其余端点
+                # 维持即时应答不变。
+                if (ep == 0x01 and CFG.get("in_park")
+                        and self._park_put(park, seqnum, tlen)):
+                    with _STATS_LOCK:
+                        _STATS["in_parked"] = _STATS.get("in_parked", 0) + 1
+                    continue
                 status, out = self.dev.bulk_in(ep, tlen)
 
             actual = len(out)
@@ -1467,6 +2101,65 @@ class UsbIpServer:
                 seq_log = []
 
 
+# ---- HidHide 自愈（§27-B2，2026-11-22）：物理手柄重枚举会换实例路径，旧隐藏
+# 条目指向幽灵 → 物理 UI 对非白名单进程重新可见（游戏里双输入）。低频线程每
+# 60s 对账一次：活的 2501 游戏接口不在隐藏表里就补隐 + 确保 cloak-on。
+# 幽灵条目无害（匹配不到任何设备），不清理。判据与 tools/hidhide_setup.py 一致。
+_HIDHIDE_CLI = r"C:\Program Files\Nefarius Software Solutions\HidHide\x64\HidHideCLI.exe"
+
+
+def _hidhide_gamepad_iids():
+    """活的 37d7:2501 游戏接口实例路径（XnaComposite 手柄 + HID 游戏控制器集合）"""
+    ps = ("Get-PnpDevice | Where-Object { $_.InstanceId -like '*VID_37D7&PID_2501*' "
+          "-and $_.Status -eq 'OK' } | ForEach-Object { '{0}|{1}|{2}' -f "
+          "$_.Class, $_.InstanceId, $_.FriendlyName }")
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                           capture_output=True, text=True, timeout=30)
+    except Exception:
+        return []
+    out = []
+    for line in (r.stdout or "").splitlines():
+        cls, iid, name = (line.split("|", 2) + ["", ""])[:3]
+        if cls == "XnaComposite" or (cls == "HIDClass" and "游戏控制" in name):
+            out.append(iid.strip())
+    return out
+
+
+def _hidhide_hidden_iids():
+    try:
+        r = subprocess.run([_HIDHIDE_CLI, "--dev-list"],
+                           capture_output=True, text=True, timeout=15)
+    except Exception:
+        return set()
+    import re as _re
+    return set(_re.findall(r'"([^"]+)"', r.stdout or ""))
+
+
+def hidhide_watch_loop():
+    if not os.path.isfile(_HIDHIDE_CLI):
+        print("[hidhide] CLI 不存在，自愈线程退出", flush=True)
+        return
+    while True:
+        _t.sleep(60)
+        try:
+            live = _hidhide_gamepad_iids()
+            if not live:
+                continue                       # 物理手柄不在线，无从谈起
+            missing = [iid for iid in live if iid not in _hidhide_hidden_iids()]
+            if missing:
+                ok = 0
+                for iid in missing:
+                    r = subprocess.run([_HIDHIDE_CLI, "--dev-hide", iid],
+                                       capture_output=True, text=True, timeout=15)
+                    ok += (r.returncode == 0)
+                subprocess.run([_HIDHIDE_CLI, "--cloak-on"],
+                               capture_output=True, text=True, timeout=15)
+                _diag("HidHide 自愈：补隐 %d/%d %s" % (ok, len(missing), missing))
+        except Exception as e:
+            _diag("HidHide 自愈异常: %r" % (e,))
+
+
 def main():
     # 服务端日志统一 UTF-8（原来随系统 locale 写 GBK，发布包里 srv_out.log 中文乱码）
     try:
@@ -1485,6 +2178,7 @@ def main():
         pass
     threading.Thread(target=_cfg_watcher, daemon=True).start()
     threading.Thread(target=_stats_watcher, daemon=True).start()
+    threading.Thread(target=hidhide_watch_loop, daemon=True, name="hidhide-watch").start()
     ap = argparse.ArgumentParser()
     # 服务端在 3241；tcp_proxy2.py 监听 3240 转发到 3241，usbip attach -t 3240。
     # 旧默认值 3240 会和代理抢同一监听端口（Windows SO_REUSEADDR 下连接归属不确定）
