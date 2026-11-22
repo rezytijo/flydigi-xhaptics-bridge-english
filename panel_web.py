@@ -26,6 +26,20 @@ MUTE = os.path.join(BASE, "mute.flag")   # 服务端每秒看一次，存在=静
 CMD = os.path.join(BASE, "cmd.txt")      # 服务端每 0.5 秒看一次，取走即删
 
 
+def _write_cfg_atomic(cfg):
+    """配置文件原子写（tmp + os.replace）。
+
+    ⚠ 2026-11-22 事故：两个进程并发 json.dump 把 motor_config.json 写成
+    双尾 "}}"（JSONDecodeError: Extra data）→ 面板读失败静默回退 → 预算
+    显示回退成 12.5。原子替换从根上杜绝半写/交错写。
+    """
+    import os as _os
+    tmp = CFG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=1)
+    _os.replace(tmp, CFG_PATH)
+
+
 def _budget_per_s():
     """写入预算分母 = 1/k5_min_iv。
     界面曾经写死 12.5：只要把 min_iv 调小（用户为了降延迟一定会调），读数就会
@@ -282,8 +296,7 @@ class Api:
             with open(CFG_PATH, "r", encoding="utf-8") as f:
                 cfg = json.load(f, object_pairs_hook=collections.OrderedDict)
             cfg[key] = v
-            with open(CFG_PATH, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, ensure_ascii=False, indent=1)
+            _write_cfg_atomic(cfg)
             self.plog("%s = %s（热加载约 1s）" % (key, v))
             return {"ok": True, "message": "%s 已改为 %s" % (key, v)}
         except Exception as e:
@@ -299,8 +312,7 @@ class Api:
             with open(CFG_PATH, "r", encoding="utf-8") as f:
                 cfg = json.load(f, object_pairs_hook=collections.OrderedDict)
             cfg["panel_theme"] = theme
-            with open(CFG_PATH, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, ensure_ascii=False, indent=1)
+            _write_cfg_atomic(cfg)
         except Exception:
             pass
         try:

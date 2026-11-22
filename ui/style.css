@@ -9,6 +9,9 @@
   --t:#1d1d1f; --l:#0071e3; --r:#ff9f0a;
   --bar-bg:rgba(251,251,253,.82); --seg:#e8e8ed; --seg-on:#ffffff;
   --thumb:#ffffff;
+  --glass-bg:rgba(255,255,255,.44);
+  --glass-border:rgba(255,255,255,.55);
+  --glass-spec:inset 0 1px 0 rgba(255,255,255,.75), inset 0 -1px 0 rgba(255,255,255,.22), inset 0 0 0 1px rgba(255,255,255,.18);
   --ease:cubic-bezier(.25,.1,.25,1);
   --shadow:0 1px 1px rgba(0,0,0,.03),0 6px 18px rgba(0,0,0,.05);
   --shadow-hi:0 2px 4px rgba(0,0,0,.05),0 14px 34px rgba(0,0,0,.09);
@@ -23,6 +26,9 @@ body.dark{
   --t:#f5f5f7; --l:#0a84ff; --r:#ff9f0a;
   --bar-bg:rgba(18,18,20,.78); --seg:#1c1c1e; --seg-on:#333336;
   --thumb:#d6d6d8;
+  --glass-bg:rgba(28,28,32,.46);
+  --glass-border:rgba(255,255,255,.14);
+  --glass-spec:inset 0 1px 0 rgba(255,255,255,.22), inset 0 -1px 0 rgba(255,255,255,.06), inset 0 0 0 1px rgba(255,255,255,.07);
   --shadow:0 1px 1px rgba(0,0,0,.4),0 6px 18px rgba(0,0,0,.35);
   --shadow-hi:0 2px 4px rgba(0,0,0,.45),0 14px 34px rgba(0,0,0,.5);
 }
@@ -36,14 +42,40 @@ body{
 }
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 
+
+/* ---------- 液态玻璃：氛围背景（玻璃后面要有色彩才"活"） ---------- */
+.ambient{position:fixed; inset:0; z-index:0; overflow:hidden; pointer-events:none}
+.ambient i{position:absolute; border-radius:50%; filter:blur(90px); opacity:.55;
+           animation:drift 26s var(--ease) infinite alternate}
+.ambient i:nth-child(1){width:44vw;height:44vw;left:-8vw;top:-14vh;
+  background:radial-gradient(circle,#7ec8ff 0%,rgba(126,200,255,0) 68%)}
+.ambient i:nth-child(2){width:38vw;height:38vw;right:-6vw;top:22vh;
+  background:radial-gradient(circle,#ffb56b 0%,rgba(255,181,107,0) 68%);
+  animation-delay:-9s; animation-duration:32s}
+.ambient i:nth-child(3){width:34vw;height:34vw;left:30vw;bottom:-16vh;
+  background:radial-gradient(circle,#7dffb8 0%,rgba(125,255,184,0) 68%);
+  animation-delay:-17s; animation-duration:38s}
+@keyframes drift{
+  0%{transform:translate(0,0) scale(1)}
+  50%{transform:translate(4vw,3vh) scale(1.12)}
+  100%{transform:translate(-3vw,5vh) scale(.94)}
+}
+body.dark .ambient i{opacity:.4; filter:blur(110px)}
+body.dark .ambient i:nth-child(1){background:radial-gradient(circle,#0a84ff 0%,rgba(10,132,255,0) 66%)}
+body.dark .ambient i:nth-child(2){background:radial-gradient(circle,#ff9f0a 0%,rgba(255,159,10,0) 66%)}
+body.dark .ambient i:nth-child(3){background:radial-gradient(circle,#30d158 0%,rgba(48,209,88,0) 66%)}
+
+.bar,.foot,main,.view{position:relative; z-index:1}
+
 /* ---------- 顶栏：玻璃悬浮 ---------- */
 .bar{
   height:56px; flex:0 0 56px; display:flex; align-items:center;
   justify-content:space-between; padding:0 22px;
-  background:var(--bar-bg);
+  background:var(--glass-bg);
   -webkit-backdrop-filter:saturate(180%) blur(20px);
   backdrop-filter:saturate(180%) blur(20px);
-  border-bottom:1px solid rgba(0,0,0,.07);
+  border-bottom:1px solid rgba(255,255,255,.28);
+  box-shadow:var(--glass-spec), 0 1px 10px rgba(0,0,0,.08);
   position:relative; z-index:5;
 }
 .brand{display:flex;align-items:center;gap:11px}
@@ -64,8 +96,10 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 
 .pill{
   display:flex;align-items:center;gap:7px;height:30px;padding:0 13px;
-  border-radius:999px;font-size:12px;color:var(--muted);background:var(--surface);
-  border:1px solid var(--line2);
+  border-radius:999px;font-size:12px;color:var(--muted);background:var(--glass-bg);
+  border:1px solid var(--glass-border);
+  -webkit-backdrop-filter:blur(14px) saturate(160%);backdrop-filter:blur(14px) saturate(160%);
+  box-shadow:var(--glass-spec);
   transition:color .18s var(--ease),border-color .18s var(--ease),box-shadow .18s var(--ease);
 }
 .dot{width:7px;height:7px;border-radius:50%;background:var(--dim);
@@ -88,6 +122,15 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .btn.mute:hover{background:var(--accent-d)}
 .btn.mute.armed{background:var(--surface);color:var(--bad);box-shadow:inset 0 0 0 1.5px var(--bad)}
 .btn[disabled]{opacity:.4;pointer-events:none}
+.btn.icon{width:36px;padding:0;display:inline-flex;align-items:center;justify-content:center;
+          background:var(--glass-bg);border:1px solid var(--glass-border);
+          -webkit-backdrop-filter:blur(14px) saturate(160%);backdrop-filter:blur(14px) saturate(160%);
+          box-shadow:var(--glass-spec)}
+.btn.icon .ic{width:17px;height:17px;transition:opacity .25s var(--ease),transform .35s var(--ease)}
+.btn.icon .ic-sun{display:none}
+body.dark .btn.icon .ic-sun{display:block}
+body.dark .btn.icon .ic-moon{display:none}
+.btn.icon:hover .ic{transform:rotate(28deg)}
 
 /* ---------- 网格 ---------- */
 main{
@@ -157,12 +200,15 @@ main{
 .desc{font-size:11px;color:var(--muted);margin-top:-2px;line-height:1.55}
 
 .card{
-  background:var(--surface); border-radius:18px;
+  background:var(--glass-bg); border-radius:20px;
   padding:16px 18px; min-width:0;
-  box-shadow:var(--shadow);
+  border:1px solid var(--glass-border);
+  box-shadow:var(--glass-spec), var(--shadow);
+  -webkit-backdrop-filter:blur(18px) saturate(170%);
+  backdrop-filter:blur(18px) saturate(170%);
   transition:box-shadow .3s var(--ease),transform .3s var(--ease);
 }
-.card:hover{box-shadow:var(--shadow-hi);transform:translateY(-1px)}
+.card:hover{box-shadow:var(--glass-spec), var(--shadow-hi);transform:translateY(-1px)}
 .card-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
 h2{font-size:13px;font-weight:600;letter-spacing:0;color:var(--text)}
 .hint{font-size:11.5px;color:var(--muted);transition:color .3s var(--ease)}

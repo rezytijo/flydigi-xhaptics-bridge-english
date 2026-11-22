@@ -10,6 +10,8 @@ let BUDGET = 12.5;                 // 服务端写入上限 = 1/k5_min_iv，默�
 
 let muted = false, canvas, ctx, dpr = 1;
 let dark = false;   // 深色模式（面板切换，配置持久化）
+let themeGuard = 0; // 手动切换后的宽限期：配置写读竞态会让轮询短暂读到旧值，
+                    // 不加守卫就会出现"闪好久才切过去"（2026-11-22 用户实测）
 
 // ---------- 参数表：界面由数据生成，加一个旋钮只改这里 ----------
 const SPEC = {
@@ -302,23 +304,86 @@ async function poll() {
     target.r = s.channels?.[2] || 0;
     target.w = s.writes_per_s || 0;
     target.ms = s.avg_ms || 0;
-    // ---------- 主题 ----------
+    
+// ---------- 液态玻璃：边缘折射（SVG 位移贴图，参考 nikdelvin/liquid-glass） ----------
+const LG = {
+  supported: (() => {
+    const t = document.createElement('div');
+    t.style.cssText = 'backdrop-filter: url(#t)';
+    return /url/.test(t.style.backdropFilter);
+  })(),
+  map(w, h, radius, depth) {
+    const svg = `<svg height="${h}" width="${w}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">
+      <style>.mix{mix-blend-mode:screen}</style>
+      <defs>
+        <linearGradient id="Y" x1="0" x2="0" y1="${Math.ceil((radius / h) * 15)}%" y2="${Math.floor(100 - (radius / h) * 15)}%">
+          <stop offset="0%" stop-color="#0F0"/><stop offset="100%" stop-color="#000"/>
+        </linearGradient>
+        <linearGradient id="X" x1="${Math.ceil((radius / w) * 15)}%" x2="${Math.floor(100 - (radius / w) * 15)}%" y1="0" y2="0">
+          <stop offset="0%" stop-color="#F00"/><stop offset="100%" stop-color="#000"/>
+        </linearGradient>
+      </defs>
+      <rect width="${w}" height="${h}" fill="#808080"/>
+      <g filter="blur(2px)">
+        <rect width="${w}" height="${h}" fill="#000080"/>
+        <rect width="${w}" height="${h}" fill="url(#Y)" class="mix"/>
+        <rect width="${w}" height="${h}" fill="url(#X)" class="mix"/>
+        <rect x="${depth}" y="${depth}" height="${h - 2 * depth}" width="${w - 2 * depth}" fill="#808080" rx="${radius}" ry="${radius}" filter="blur(${depth}px)"/>
+      </g>
+    </svg>`;
+    return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+  },
+  filter(w, h, radius, depth, strength) {
+    const href = LG.map(w, h, radius, depth);
+    return 'data:image/svg+xml;utf8,' + encodeURIComponent(
+      `<svg height="${h}" width="${w}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">
+        <defs><filter id="lg" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
+          <feImage x="0" y="0" width="${w}" height="${h}" href="${href}" result="map" preserveAspectRatio="none"/>
+          <feDisplacementMap in="SourceGraphic" in2="map" scale="${strength}" xChannelSelector="R" yChannelSelector="G"/>
+        </filter></defs>
+      </svg>`) + '#lg';
+  },
+  apply(el) {
+    const rect = el.getBoundingClientRect();
+    const w = Math.round(rect.width), h = Math.round(rect.height);
+    if (!w || !h) return;
+    const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 20;
+    const depth = 9, strength = dark ? 40 : 55;
+    const bf = `blur(10px) url('${LG.filter(w, h, radius, depth, strength)}') blur(12px) saturate(1.65)`;
+    el.style.backdropFilter = bf;
+    el.style.webkitBackdropFilter = bf;
+  },
+};
+let glassTimer = null;
+function initGlass() {
+  if (!LG.supported) return;              // 不支持 url() 位移的内核回退纯磨砂
+  clearTimeout(glassTimer);
+  glassTimer = setTimeout(() => {
+    document.querySelectorAll('.bar, .card').forEach((el) => LG.apply(el));
+  }, 60);
+}
+window.addEventListener('resize', initGlass);
+window.addEventListener('pywebviewready', () => setTimeout(initGlass, 400));
+
+// ---------- 主题 ----------
 function applyTheme(isDark) {
   if (isDark === dark) return;
   dark = isDark;
   document.body.classList.toggle('dark', dark);
   const b = $('#btn-theme');
-  if (b) b.textContent = dark ? '☀' : '🌙';
+  // 图标由 CSS 按主题切换（SVG，不用 emoji）
 }
 function initTheme(t) {
   dark = (t === 'dark');
   document.body.classList.toggle('dark', dark);
   const b = $('#btn-theme');
-  if (b) b.textContent = dark ? '☀' : '🌙';
+  // 图标由 CSS 按主题切换（SVG，不用 emoji）
 }
 $('#btn-theme').addEventListener('click', () => {
   const next = dark ? 'light' : 'dark';
+  themeGuard = Date.now() + 2500;
   applyTheme(next === 'dark');
+  setTimeout(initGlass, 80);
   api()?.set_theme(next).catch(() => {});
 });
 
@@ -332,7 +397,7 @@ $('#btn-theme').addEventListener('click', () => {
     }
 
     $('#v-f').textContent = s.fails ?? 0;
-    if (s.theme !== undefined) applyTheme(s.theme === 'dark');
+    if (s.theme !== undefined && Date.now() > themeGuard) applyTheme(s.theme === 'dark');
     setLink(s.link_state, s.link_text || '未知');
 
     const tm = $('#trig-mode');
