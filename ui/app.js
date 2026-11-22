@@ -9,6 +9,7 @@ const target = { t: 0, l: 0, r: 0, w: 0, ms: 0 };
 let BUDGET = 12.5;                 // 服务端写入上限 = 1/k5_min_iv，默认 0.08s → 12.5 写/s
 
 let muted = false, canvas, ctx, dpr = 1;
+let dark = false;   // 深色模式（面板切换，配置持久化）
 
 // ---------- 参数表：界面由数据生成，加一个旋钮只改这里 ----------
 const SPEC = {
@@ -102,7 +103,9 @@ function drawGrid(w, h) {
   ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i++) {
     const y = Math.round(bottom - (span * i) / 4) + 0.5;
-    ctx.strokeStyle = i === 0 ? 'rgba(0,0,0,.08)' : 'rgba(0,0,0,.04)';
+    ctx.strokeStyle = dark
+      ? (i === 0 ? 'rgba(255,255,255,.1)' : 'rgba(255,255,255,.05)')
+      : (i === 0 ? 'rgba(0,0,0,.08)' : 'rgba(0,0,0,.04)');
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
   }
 }
@@ -142,16 +145,22 @@ function draw() {
   drawGrid(w, h);
   const peak = hist.t.length ? Math.max(...hist.t, ...hist.l, ...hist.r) : 0;
   if (peak <= 0) {
-    ctx.fillStyle = 'rgba(29,29,31,.32)';
+    ctx.fillStyle = dark ? 'rgba(245,245,247,.3)' : 'rgba(29,29,31,.32)';
     ctx.font = '11px "Segoe UI","Microsoft YaHei UI",system-ui';
     ctx.textAlign = 'center';
     ctx.fillText('等待信号 · 播放任意声音', w / 2, h / 2 - 14);
     ctx.textAlign = 'left';
     return;
   }
-  curve('l', 'rgba(0,113,227,.9)', 'rgba(0,113,227,.14)');
-  curve('r', 'rgba(255,159,10,.9)', 'rgba(255,159,10,.13)');
-  curve('t', 'rgba(29,29,31,.92)', 'rgba(29,29,31,.10)');
+  if (dark) {
+    curve('l', 'rgba(10,132,255,.95)', 'rgba(10,132,255,.18)');
+    curve('r', 'rgba(255,159,10,.95)', 'rgba(255,159,10,.16)');
+    curve('t', 'rgba(245,245,247,.94)', 'rgba(245,245,247,.10)');
+  } else {
+    curve('l', 'rgba(0,113,227,.9)', 'rgba(0,113,227,.14)');
+    curve('r', 'rgba(255,159,10,.9)', 'rgba(255,159,10,.13)');
+    curve('t', 'rgba(29,29,31,.92)', 'rgba(29,29,31,.10)');
+  }
 }
 
 // ---------- 数字补间 ----------
@@ -293,7 +302,27 @@ async function poll() {
     target.r = s.channels?.[2] || 0;
     target.w = s.writes_per_s || 0;
     target.ms = s.avg_ms || 0;
-    // 只有探针真的出了新样本才入图：探针 10 次/秒、界面 4 次/秒轮询，
+    // ---------- 主题 ----------
+function applyTheme(isDark) {
+  if (isDark === dark) return;
+  dark = isDark;
+  document.body.classList.toggle('dark', dark);
+  const b = $('#btn-theme');
+  if (b) b.textContent = dark ? '☀' : '🌙';
+}
+function initTheme(t) {
+  dark = (t === 'dark');
+  document.body.classList.toggle('dark', dark);
+  const b = $('#btn-theme');
+  if (b) b.textContent = dark ? '☀' : '🌙';
+}
+$('#btn-theme').addEventListener('click', () => {
+  const next = dark ? 'light' : 'dark';
+  applyTheme(next === 'dark');
+  api()?.set_theme(next).catch(() => {});
+});
+
+// 只有探针真的出了新样本才入图：探针 10 次/秒、界面 4 次/秒轮询，
     // 不去重会把同一帧记成好几个点，曲线看着像"卡住不动"。
     const seq = s.seq ?? 0;
     if (seq !== lastSeq) {
@@ -303,6 +332,7 @@ async function poll() {
     }
 
     $('#v-f').textContent = s.fails ?? 0;
+    if (s.theme !== undefined) applyTheme(s.theme === 'dark');
     setLink(s.link_state, s.link_text || '未知');
 
     const tm = $('#trig-mode');

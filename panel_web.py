@@ -107,6 +107,15 @@ def _engine_cached():
         }
 
 
+def _panel_theme():
+    """面板主题：motor_config.json 的 panel_theme（默认 light）。"""
+    try:
+        with open(CFG_PATH, "r", encoding="utf-8") as f:
+            return json.load(f).get("panel_theme", "light") or "light"
+    except Exception:
+        return "light"
+
+
 def _ui_dir():
     if getattr(sys, "frozen", False):
         for c in (os.path.join(getattr(sys, "_MEIPASS", ""), "ui"),
@@ -282,6 +291,33 @@ class Api:
             return {"ok": False, "message": "写配置失败"}
 
     # ---- 静音 ----
+    def set_theme(self, theme):
+        """面板深浅色切换：持久化到 motor_config.json 的 panel_theme，
+        并实时切 DWM 标题栏（浅色内容配深色标题栏会打架）。"""
+        theme = "dark" if theme == "dark" else "light"
+        try:
+            with open(CFG_PATH, "r", encoding="utf-8") as f:
+                cfg = json.load(f, object_pairs_hook=collections.OrderedDict)
+            cfg["panel_theme"] = theme
+            with open(CFG_PATH, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=1)
+        except Exception:
+            pass
+        try:
+            import ctypes
+            u = ctypes.WinDLL("user32", use_last_error=True)
+            u.FindWindowW.restype = ctypes.c_void_p
+            hwnd = u.FindWindowW(None, "haptics bridge") or 0
+            if hwnd:
+                dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
+                val = ctypes.c_int(1 if theme == "dark" else 0)
+                for attr in (20, 19):
+                    dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), attr,
+                                              ctypes.byref(val), ctypes.sizeof(val))
+        except Exception:
+            pass
+        return {"ok": True, "theme": theme}
+
     def set_mute(self, on):
         try:
             if on:
@@ -417,6 +453,7 @@ class Api:
             "status_line": line,
             # 引擎侧健康/报错（飞智自己的视角，15s 缓存）
             "engine": _engine_cached(),
+            "theme": _panel_theme(),
             "muted": self.muted(),
             "log": list(self._log)[-40:],
         }
@@ -462,11 +499,11 @@ def run(recycler=None, reloader=None, issues=None):
         raise RuntimeError("缺少界面文件: %s" % index)
 
     api.plog("界面载入 %s" % os.path.basename(index))
-    _dark_titlebar("haptics bridge")
+    _dark_titlebar("haptics bridge", dark=(_panel_theme() == "dark"))
     w = webview.create_window(
         "haptics bridge", url=index, js_api=api,
         width=1040, height=812, min_size=(760, 560),
-        background_color="#f5f5f7", text_select=False, easy_drag=False,
+        background_color=("#000000" if _panel_theme() == "dark" else "#f5f5f7"), text_select=False, easy_drag=False,
     )
     webview.start(debug=False, http_server=False)
     return w
