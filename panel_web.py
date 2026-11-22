@@ -26,18 +26,56 @@ MUTE = os.path.join(BASE, "mute.flag")   # 服务端每秒看一次，存在=静
 CMD = os.path.join(BASE, "cmd.txt")      # 服务端每 0.5 秒看一次，取走即删
 
 
-def _write_cfg_atomic(cfg):
-    """配置文件原子写（tmp + os.replace）。
+_CFG_WLOCK = threading.Lock()      # 面板内所有配置写串行化
 
-    ⚠ 2026-11-22 事故：两个进程并发 json.dump 把 motor_config.json 写成
-    双尾 "}}"（JSONDecodeError: Extra data）→ 面板读失败静默回退 → 预算
-    显示回退成 12.5。原子替换从根上杜绝半写/交错写。
+
+def _write_cfg_atomic(cfg):
+    """配置文件原子写。
+
+    ⚠ 2026-11-22 两次事故教训：
+      ① 两个进程并发 json.dump → 双尾 "}}"（JSONDecodeError: Extra data）→
+         面板读失败静默回退 → 预算显示 12.5；
+      ② 共享同一个 .tmp 路径的"原子写"仍会坏：两次快速写（用户连点主题切换）
+         在 tmp 上交错，replace 时把上一份文档的尾巴带进正式文件（同款双尾）。
+    所以：tmp 必须唯一（pid+时钟），面板内写全部串行化，读失败走自愈。
     """
     import os as _os
-    tmp = CFG_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=1)
-    _os.replace(tmp, CFG_PATH)
+    tmp = "%s.tmp.%d.%d" % (CFG_PATH, _os.getpid(), int(time.time() * 1000))
+    with _CFG_WLOCK:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=1)
+        for _i in range(6):                   # 读句柄占用瞬间会让 replace 拒绝，短重试
+            try:
+                _os.replace(tmp, CFG_PATH)
+                break
+            except PermissionError:
+                _t.sleep(0.02)
+
+
+def _load_cfg_salvage():
+    """读配置 + 损坏自愈：解析失败就渐进剥尾抢救，成功则顺手把好版本写回。
+
+    返回 (cfg 或 None, 是否修复过)。
+    """
+    try:
+        raw = open(CFG_PATH, "r", encoding="utf-8").read()
+    except Exception:
+        return None, False
+    try:
+        return json.loads(raw), False
+    except Exception:
+        pass
+    for trim in range(1, 6):                      # 渐进剥尾（双尾/半写都救得回）
+        try:
+            cfg = json.loads(raw[:len(raw) - trim])
+        except Exception:
+            continue
+        try:
+            _write_cfg_atomic(cfg)                # 自愈：好版本立刻写回
+        except Exception:
+            pass
+        return cfg, True
+    return None, False
 
 
 def _budget_per_s():
@@ -46,8 +84,8 @@ def _budget_per_s():
     "长期超预算"，看着像链路故障，其实只是预算变宽了（2026-11-21 被这个误导过）。
     """
     try:
-        with open(CFG_PATH, "r", encoding="utf-8") as f:
-            iv = float(json.load(f).get("k5_min_iv", 0.08) or 0.08)
+        cfg, _ = _load_cfg_salvage()
+        iv = float((cfg or {}).get("k5_min_iv", 0.08) or 0.08)
     except Exception:
         iv = 0.08
     return round(1.0 / max(0.02, iv), 1)
@@ -124,8 +162,8 @@ def _engine_cached():
 def _panel_theme():
     """面板主题：motor_config.json 的 panel_theme（默认 light）。"""
     try:
-        with open(CFG_PATH, "r", encoding="utf-8") as f:
-            return json.load(f).get("panel_theme", "light") or "light"
+        cfg, _ = _load_cfg_salvage()
+        return (cfg or {}).get("panel_theme", "light") or "light"
     except Exception:
         return "light"
 
@@ -293,8 +331,9 @@ class Api:
         if is_float:
             v = round(v, 3)
         try:
-            with open(CFG_PATH, "r", encoding="utf-8") as f:
-                cfg = json.load(f, object_pairs_hook=collections.OrderedDict)
+            cfg, _fixed = _load_cfg_salvage()
+            if cfg is None:
+                return {"ok": False, "message": "配置损坏且无法抢救"}
             cfg[key] = v
             _write_cfg_atomic(cfg)
             self.plog("%s = %s（热加载约 1s）" % (key, v))
@@ -309,8 +348,8 @@ class Api:
         并实时切 DWM 标题栏（浅色内容配深色标题栏会打架）。"""
         theme = "dark" if theme == "dark" else "light"
         try:
-            with open(CFG_PATH, "r", encoding="utf-8") as f:
-                cfg = json.load(f, object_pairs_hook=collections.OrderedDict)
+            cfg, _fixed = _load_cfg_salvage()
+            cfg = cfg or {}
             cfg["panel_theme"] = theme
             _write_cfg_atomic(cfg)
         except Exception:

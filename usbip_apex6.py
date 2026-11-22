@@ -524,8 +524,34 @@ _CFG_DEFAULTS = dict(CFG)   # 默认值快照：load_cfg 的删键同步用它�
 
 def load_cfg():
     try:
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            new = json.load(f)
+        raw = open(CONFIG_PATH, "r", encoding="utf-8").read()
+        try:
+            new = json.loads(raw)
+        except Exception:
+            # §32：配置被并发写坏（双尾）时热加载会静默冻结——渐进剥尾自愈
+            fixed = False
+            for trim in range(1, 6):
+                try:
+                    new = json.loads(raw[:len(raw) - trim])
+                    fixed = True
+                    break
+                except Exception:
+                    continue
+            if not fixed:
+                return
+            try:
+                tmp = CONFIG_PATH + ".srvfix"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(new, f, ensure_ascii=False, indent=1)
+                for _i in range(6):           # 同上：读句柄短重试
+                    try:
+                        os.replace(tmp, CONFIG_PATH)
+                        break
+                    except PermissionError:
+                        _t.sleep(0.02)
+                _diag("load_cfg 自愈：剥尾 %d 字节后恢复（%d 键）" % (trim, len(new)))
+            except Exception:
+                pass
         # update 只合并值变更；JSON 里删掉的键会永远留在内存里（2026-11-22
         # 双扳机调查实测：test_rt 删键后注入继续生效，污染了后续实验）。
         # 这里同步删除"非默认"的孤儿键——默认键不在 JSON 里属正常，绝不能删。
