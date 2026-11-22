@@ -9,9 +9,7 @@ const target = { t: 0, l: 0, r: 0, w: 0, ms: 0 };
 let BUDGET = 12.5;                 // 服务端写入上限 = 1/k5_min_iv，默认 0.08s → 12.5 写/s
 
 let muted = false, canvas, ctx, dpr = 1;
-let dark = false;   // 深色模式（面板切换，配置持久化）
-let themeGuard = 0; // 手动切换后的宽限期：配置写读竞态会让轮询短暂读到旧值，
-                    // 不加守卫就会出现"闪好久才切过去"（2026-11-22 用户实测）
+const dark = true;   // 界面固定纯黑（2026-11-22 用户定案，切换功能已移除）
 
 // ---------- 参数表：界面由数据生成，加一个旋钮只改这里 ----------
 const SPEC = {
@@ -306,27 +304,6 @@ async function poll() {
     target.w = s.writes_per_s || 0;
     target.ms = s.avg_ms || 0;
     
-// ---------- 主题 ----------
-function applyTheme(isDark) {
-  if (isDark === dark) return;
-  dark = isDark;
-  document.body.classList.toggle('dark', dark);
-  const b = $('#btn-theme');
-  // 图标由 CSS 按主题切换（SVG，不用 emoji）
-}
-function initTheme(t) {
-  dark = (t === 'dark');
-  document.body.classList.toggle('dark', dark);
-  const b = $('#btn-theme');
-  // 图标由 CSS 按主题切换（SVG，不用 emoji）
-}
-$('#btn-theme').addEventListener('click', () => {
-  const next = dark ? 'light' : 'dark';
-  themeGuard = Date.now() + 2500;
-  applyTheme(next === 'dark');
-  api()?.set_theme(next).catch(() => {});
-});
-
 // 只有探针真的出了新样本才入图：探针 10 次/秒、界面 4 次/秒轮询，
     // 不去重会把同一帧记成好几个点，曲线看着像"卡住不动"。
     const seq = s.seq ?? 0;
@@ -337,7 +314,6 @@ $('#btn-theme').addEventListener('click', () => {
     }
 
     $('#v-f').textContent = s.fails ?? 0;
-    if (s.theme !== undefined && Date.now() > themeGuard) applyTheme(s.theme === 'dark');
     setLink(s.link_state, s.link_text || '未知');
 
     const tm = $('#trig-mode');

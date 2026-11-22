@@ -9,14 +9,6 @@
   --t:#f2f2f2; --l:#ff920a; --r:#8a8a8a;
   --ease:cubic-bezier(.2,0,0,1);
 }
-body:not(.dark){
-  --bg:#fafafa; --surface:#ffffff; --surface2:#f0f0f0;
-  --line:#e6e6e6; --line2:#d8d8d8;
-  --text:#141414; --muted:#6e6e73; --dim:#b0b0b0;
-  --ok:#141414; --warn:#d87a00; --bad:#e03131;
-  --accent:#d87a00;
-  --t:#141414; --l:#d87a00; --r:#8a8a8a;
-}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
 body{
@@ -56,7 +48,6 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
      transition:background .3s var(--ease),box-shadow .3s var(--ease)}
 .pill.on{color:var(--text);border-color:var(--line2)}
 .pill.on .dot{background:var(--ok);box-shadow:0 0 0 3px rgba(255,255,255,.09)}
-body:not(.dark) .pill.on .dot{box-shadow:0 0 0 3px rgba(20,20,20,.08)}
 .pill.warn{color:var(--text);border-color:var(--line2)}
 .pill.warn .dot{background:var(--warn);box-shadow:0 0 0 3px rgba(255,146,10,.15)}
 .pill.bad{color:var(--text);border-color:var(--line2)}
@@ -69,18 +60,13 @@ body:not(.dark) .pill.on .dot{box-shadow:0 0 0 3px rgba(20,20,20,.08)}
              transform .12s var(--ease),color .16s var(--ease);
 }
 .btn:hover{background:var(--surface2);border-color:#3a3a3a}
-body:not(.dark) .btn:hover{border-color:#bdbdbd}
 .btn:active{transform:scale(.975)}
 .btn.mute{background:var(--accent);color:#000;border-color:var(--accent);font-weight:600}
 .btn.mute:hover{background:#ffa32e;border-color:#ffa32e}
-body:not(.dark) .btn.mute:hover{background:#e8850a}
 .btn.mute.armed{background:transparent;color:var(--bad);border-color:var(--bad)}
 .btn[disabled]{opacity:.4;pointer-events:none}
 .btn.icon{width:32px;padding:0;display:inline-flex;align-items:center;justify-content:center}
 .btn.icon .ic{width:16px;height:16px;transition:opacity .25s var(--ease),transform .35s var(--ease)}
-.btn.icon .ic-sun{display:none}
-body.dark .btn.icon .ic-sun{display:block}
-body.dark .btn.icon .ic-moon{display:none}
 .btn.icon:hover .ic{transform:rotate(26deg)}
 
 /* ---------- 网格 ---------- */
@@ -156,7 +142,6 @@ main{
   transition:border-color .25s var(--ease);
 }
 .card:hover{border-color:#333}
-body:not(.dark) .card:hover{border-color:#c8c8c8}
 .card-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:11px}
 h2{font-size:12.5px;font-weight:600;color:var(--text)}
 .hint{font-size:11px;color:var(--dim);transition:color .3s var(--ease)}
