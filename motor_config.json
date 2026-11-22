@@ -4,7 +4,7 @@
  "hold_ms": 140,
  "pcm_gain": 140,
  "threshold": 2.0,
- "strength": 100,
+ "strength": 140,
  "trig_threshold": 12,
  "trig_burst_ms": 180,
  "trig_hold_ms": 300,
