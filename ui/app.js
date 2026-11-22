@@ -6,7 +6,7 @@ const HIST = 240;                  // 折线保留点数（4Hz × 60 秒）
 const hist = { t: [], l: [], r: [] };
 const shown = { t: 0, l: 0, r: 0, w: 0, ms: 0 };
 const target = { t: 0, l: 0, r: 0, w: 0, ms: 0 };
-const BUDGET = 12.5;               // 服务端写入上限（k5_min_iv = 0.08s）
+let BUDGET = 12.5;                 // 服务端写入上限 = 1/k5_min_iv，默认 0.08s → 12.5 写/s
 
 let muted = false, canvas, ctx, dpr = 1;
 
@@ -29,6 +29,12 @@ const SPEC = {
       desc: '<1 中段更响，>1 中段更轻' },
     { k: 'k5_knee', label: '软限幅点', min: 50, max: 254, step: 1,
       desc: '超过它 tanh 压缩渐近 255，不再硬裁' },
+    { k: 'k5_transient_k', label: '瞬态灵敏度', min: 0.5, max: 8, step: 0.1, dec: 1,
+      desc: 'D3：起手判定 = 末两帧超出基线几倍"波动std"，越小越容易抓弱打击' },
+    { k: 'k5_transient_floor', label: '瞬态门限', min: 0, max: 30, step: 1,
+      desc: '起手判定的绝对下限（安静段 std≈0 时的兜底）' },
+    { k: 'k5_transient_hold_ms', label: '起手保持', min: 0, max: 400, step: 10,
+      desc: '命中后锁存电平的时长：挡住滑窗衰减瀑布，控写入预算（140 ≈ 一下鼓点 1~2 写）' },
     { k: 'hold_ms', label: '节拍保持', min: 0, max: 400, step: 10,
       desc: '鼓点间隙不归零，避免一跳一跳' },
     { k: 'pcm_gain', label: '音频增益', min: 100, max: 200, step: 1,
@@ -96,25 +102,36 @@ function drawGrid(w, h) {
   ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i++) {
     const y = Math.round(bottom - (span * i) / 4) + 0.5;
-    ctx.strokeStyle = i === 0 ? 'rgba(255,255,255,.09)' : 'rgba(255,255,255,.055)';
+    ctx.strokeStyle = i === 0 ? 'rgba(0,0,0,.08)' : 'rgba(0,0,0,.04)';
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
   }
 }
 
-function curve(key, color) {
+function curve(key, color, fill) {
   const a = hist[key];
   if (a.length < 2) return;
   const w = canvas.clientWidth, h = canvas.clientHeight;
   const step = w / (HIST - 1);
   const x0 = w - (a.length - 1) * step;
+  // 苹果健康风格：曲线下方加一层渐变淡填充，读数更"软"
   ctx.beginPath();
-  ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.lineJoin = 'round';
+  ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.lineJoin = 'round';
   for (let i = 0; i < a.length; i++) {
     const y = h - 6 - (a[i] / 255) * (h - 12);
     const x = x0 + i * step;
     i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
   }
   ctx.stroke();
+  if (fill) {
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, fill);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.lineTo(x0 + (a.length - 1) * step, h - 6);
+    ctx.lineTo(x0, h - 6);
+    ctx.closePath();
+    ctx.fillStyle = g;
+    ctx.fill();
+  }
 }
 
 function draw() {
@@ -125,16 +142,16 @@ function draw() {
   drawGrid(w, h);
   const peak = hist.t.length ? Math.max(...hist.t, ...hist.l, ...hist.r) : 0;
   if (peak <= 0) {
-    ctx.fillStyle = 'rgba(255,255,255,.18)';
+    ctx.fillStyle = 'rgba(29,29,31,.32)';
     ctx.font = '11px "Segoe UI","Microsoft YaHei UI",system-ui';
     ctx.textAlign = 'center';
     ctx.fillText('等待信号 · 播放任意声音', w / 2, h / 2 - 14);
     ctx.textAlign = 'left';
     return;
   }
-  curve('l', 'rgba(125,140,248,.85)');
-  curve('r', 'rgba(90,209,200,.85)');
-  curve('t', 'rgba(232,232,236,.95)');
+  curve('l', 'rgba(0,113,227,.9)', 'rgba(0,113,227,.14)');
+  curve('r', 'rgba(255,159,10,.9)', 'rgba(255,159,10,.13)');
+  curve('t', 'rgba(29,29,31,.92)', 'rgba(29,29,31,.10)');
 }
 
 // ---------- 数字补间 ----------
@@ -296,11 +313,36 @@ async function poll() {
     if (tstate) tstate.textContent = s.trig_mode || '—';
 
     $('#st-line').textContent = s.status_line || '';
+
+    // 引擎侧健康/报错（飞智自己的视角，§28-B3）
+    const eng = s.engine;
+    const kEng = $('#k-eng');
+    if (kEng) {
+      if (eng) {
+        kEng.textContent = (eng.dev || '—') + ' · 会话' + (eng.sess || '—')
+          + ' · HID' + (eng.hid ? '连' : '断') + ' · 发' + (eng.fps ?? '—') + '/s'
+          + ' · 写失败' + (eng.wf ?? '—') + ' · ' + (eng.out === 'run' ? '输出中' : '停');
+        const row = $('#eng-err-row');
+        if (row) {
+          if (eng.err) { row.style.display = ''; $('#k-eng-err').textContent = eng.err; }
+          else row.style.display = 'none';
+        }
+      } else {
+        kEng.textContent = '诊断不可达（引擎没起或重启中）';
+        const row = $('#eng-err-row');
+        if (row) row.style.display = 'none';
+      }
+    }
     $('#k-pid').textContent = s.engine_pid || '未运行';
     $('#k-link').textContent = s.handshake || '—';
 
     const rate = s.writes_per_s || 0;
+    // 分母跟着 k5_min_iv 走：写死 12.5 时，把 min_iv 调小以后表会一直红着，
+    // 看着像故障，其实只是预算变宽了（2026-11-21 读到 16~30 正是这个误读）。
+    if (s.budget_per_s) BUDGET = s.budget_per_s;
     $('#k-w').textContent = rate.toFixed(1);
+    const bl = $('#k-b');
+    if (bl) bl.textContent = BUDGET.toFixed(1);
     const fill = $('#m-fill');
     fill.style.width = Math.min(100, (rate / BUDGET) * 100) + '%';
     fill.classList.toggle('hi', rate > BUDGET * 0.9);

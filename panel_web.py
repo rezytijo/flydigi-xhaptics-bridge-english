@@ -26,6 +26,87 @@ MUTE = os.path.join(BASE, "mute.flag")   # 服务端每秒看一次，存在=静
 CMD = os.path.join(BASE, "cmd.txt")      # 服务端每 0.5 秒看一次，取走即删
 
 
+def _budget_per_s():
+    """写入预算分母 = 1/k5_min_iv。
+    界面曾经写死 12.5：只要把 min_iv 调小（用户为了降延迟一定会调），读数就会
+    "长期超预算"，看着像链路故障，其实只是预算变宽了（2026-11-21 被这个误导过）。
+    """
+    try:
+        with open(CFG_PATH, "r", encoding="utf-8") as f:
+            iv = float(json.load(f).get("k5_min_iv", 0.08) or 0.08)
+    except Exception:
+        iv = 0.08
+    return round(1.0 / max(0.02, iv), 1)
+
+
+# ---- 引擎侧健康/报错（§28-B3 的诊断 API 进面板，2026-11-22 用户提案）----
+# 引擎自己的报错（lastFailure/output.lastError/writeFailures）以前只能开
+# 飞智的诊断页肉眼看，现在直接搬进我们的界面。token 流与
+# tools/engine_diag_snapshot.py 相同：页面 meta ui-token → /api/engine/version
+# 换 accessToken → Bearer /api/diagnostics/runtime-inspection。
+# 缓存 15s：前端 ~4 次/秒轮询 state()，不能每次都打引擎的三个 HTTP 接口。
+import re as _re
+import urllib.request as _ureq
+
+_ORIGIN = "http://127.0.0.1:18757"
+_ENG = {"d": None, "t": 0.0, "prev_frames": None, "prev_t": None,
+        "fps": "—", "wf": None, "lock": threading.Lock()}
+
+
+def _engine_fetch():
+    html = _ureq.urlopen(_ureq.Request(_ORIGIN + "/diagnostics/"), timeout=8).read().decode("utf-8", "replace")
+    m = _re.search(r'name="gpa6-ui-token" content="([^"]+)"', html)
+    if not m:
+        raise RuntimeError("页面无 ui-token")
+    req = _ureq.Request(_ORIGIN + "/api/engine/version", headers={
+        "X-Engine-UI-Token": m.group(1), "X-Engine-UI-Path": "/diagnostics/"})
+    at = json.loads(_ureq.urlopen(req, timeout=8).read()).get("accessToken")
+    if not at:
+        raise RuntimeError("version 无 accessToken")
+    req = _ureq.Request(_ORIGIN + "/api/diagnostics/runtime-inspection",
+                        headers={"Authorization": "Bearer " + at})
+    return json.loads(_ureq.urlopen(req, timeout=8).read())
+
+
+def _engine_cached():
+    with _ENG["lock"]:
+        now = time.time()
+        if _ENG["d"] is None or now - _ENG["t"] > 15.0:
+            try:
+                d = _engine_fetch()
+                hid = ((d.get("backendRuntime") or {}).get("realtimeAudio") or {}).get("hid") or {}
+                frames = hid.get("framesSent")
+                if isinstance(frames, int):
+                    if _ENG["prev_frames"] is not None and now - (_ENG["prev_t"] or 0) > 1:
+                        _ENG["fps"] = "%.0f" % ((frames - _ENG["prev_frames"]) / (now - _ENG["prev_t"]))
+                    _ENG["prev_frames"], _ENG["prev_t"] = frames, now
+                _ENG["wf"] = hid.get("writeFailures")
+                _ENG["d"], _ENG["t"] = d, now
+            except Exception:
+                _ENG["d"], _ENG["t"] = None, now   # 引擎没起/重启中：下次再试
+        d = _ENG["d"]
+        if d is None:
+            return None
+        dev = d.get("device") or {}
+        sess = d.get("session") or {}
+        ra = (d.get("backendRuntime") or {}).get("realtimeAudio") or {}
+        hid = ra.get("hid") or {}
+        out = ra.get("output") or {}
+        lf = d.get("lastFailure")
+        err = (out.get("lastError") or "").strip()
+        if not err and lf:
+            err = json.dumps(lf, ensure_ascii=False)[:120]
+        return {
+            "dev": dev.get("state") or "—",
+            "sess": sess.get("state") or "—",
+            "hid": 1 if hid.get("connected") else 0,
+            "fps": _ENG["fps"],
+            "wf": _ENG["wf"] if _ENG["wf"] is not None else "—",
+            "err": err,
+            "out": "run" if out.get("running") else "stop",
+        }
+
+
 def _ui_dir():
     if getattr(sys, "frozen", False):
         for c in (os.path.join(getattr(sys, "_MEIPASS", ""), "ui"),
@@ -143,10 +224,20 @@ class Api:
         "k5_knee": (50, 254, False),
         "hold_ms": (0, 400, False),
         "pcm_gain": (100, 200, False),
-        "k5_min_iv": (0.05, 0.20, True),
+        "k5_min_iv": (0.03, 0.20, True),
         "k5_hard_iv": (0.02, 0.08, True),
         "k5_jump_bypass": (0, 255, False),
         "k5_jump_bypass_merged": (10, 255, False),
+        "k5_transient_k": (0.5, 8.0, True),
+        "k5_transient_floor": (0, 30, False),
+        "k5_ema_alpha": (0.005, 0.5, True),
+        "k5_transient_hold_ms": (0, 400, False),
+        # 2026-11-21：写入需求整形（死区分上升/下降）
+        "k5_dead_attack": (0, 60, False),
+        "k5_dead_release": (0, 80, False),
+        "k5_max_hold_ms": (50, 600, False),
+        "k5_tok_cap": (0.2, 2.0, True),
+        "k5_refresh_ms": (10, 400, False),
         "tr_enable": (0, 1, False),
         "tr_p2_max": (60, 255, False),
         "tr_head_ms": (5, 80, False),
@@ -313,6 +404,9 @@ class Api:
             "seq": writes,
             "channels": [probe.get("trig_level") or 0, ch[0], ch[1]],
             "writes_per_s": round(w_per_s, 1),
+            # 预算分母 = 1/k5_min_iv。界面写死 12.5，min_iv 一调小读数必然"超预算"，
+            # 看起来像 bug（2026-11-21 就是被这个误导的）。
+            "budget_per_s": _budget_per_s(),
             "fails": probe.get("fail", 0),
             "avg_ms": probe.get("avg_ms", 0.0),
             "link_state": link_state,
@@ -321,16 +415,18 @@ class Api:
             "handshake": handshake,
             "trig_mode": self._last_mode,
             "status_line": line,
+            # 引擎侧健康/报错（飞智自己的视角，15s 缓存）
+            "engine": _engine_cached(),
             "muted": self.muted(),
             "log": list(self._log)[-40:],
         }
 
 
-def _dark_titlebar(title, timeout=8.0):
-    """把系统标题栏切成深色。
+def _dark_titlebar(title, timeout=8.0, dark=False):
+    """把系统标题栏切成深/浅色（2026-11-22 界面改苹果浅色系 → 默认 light）。
 
-    WebView2 只管内容区，标题栏是 DWM 画的——不改就是白条压在深色界面上，
-    一眼就是"半成品"。DWMWA_USE_IMMERSIVE_DARK_MODE：新版本 20，旧版本 19。
+    WebView2 只管内容区，标题栏是 DWM 画的——颜色不合就是"半成品"。
+    DWMWA_USE_IMMERSIVE_DARK_MODE：新版本 20，旧版本 19。
     """
     def work():
         try:
@@ -347,7 +443,7 @@ def _dark_titlebar(title, timeout=8.0):
             if not hwnd:
                 return
             dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
-            val = ctypes.c_int(1)
+            val = ctypes.c_int(1 if dark else 0)
             for attr in (20, 19):
                 dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), attr,
                                           ctypes.byref(val), ctypes.sizeof(val))
@@ -370,7 +466,7 @@ def run(recycler=None, reloader=None, issues=None):
     w = webview.create_window(
         "haptics bridge", url=index, js_api=api,
         width=1040, height=812, min_size=(760, 560),
-        background_color="#08080a", text_select=False, easy_drag=False,
+        background_color="#f5f5f7", text_select=False, easy_drag=False,
     )
     webview.start(debug=False, http_server=False)
     return w

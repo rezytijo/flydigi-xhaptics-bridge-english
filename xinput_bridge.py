@@ -258,6 +258,27 @@ class Bridge:
                         self._tick = 1
                         self.stats["kicks"] += 1
                     btn, lt, rt, lx, ly, rx, ry = snap
+                    # 踢载体热选（2026-11-22 用户提案"化简成摇杆操作"）：
+                    #   kick_type="lt"（默认/历史行为）：LT 方波——引擎认"扳机量>=40"，
+                    #     但 LT 在游戏里=瞄准/刹车，16% 半按有轻微误触风险；
+                    #   kick_type="stick"：LX 方波（±kick_amp，0↔+amp 交替）——只在大
+                    #     幅度下引擎才认（±1 实测无效），游戏死区通常 8~25%，18% 可能
+                    #     引起轻微视角漂移。两者都只在"完全松手 2.5s 后"才打，玩着时
+                    #     不会出现（_is_idle 门控），副作用窗口=完全闲置时。
+                    ktype = str(_cfg_get("input_bridge_kick_type", "lt") or "lt") if _cfg_get else "lt"
+                    if ktype == "btn":
+                        # 按键踢（实验，2026-11-22）：A 键方波——补完活动判据映射
+                        btn = (btn or 0) | 0x1000
+                        rep = bytearray(to_report((btn, lt, rt, lx, ly, rx, ry)))
+                        rep[14] = 0x01
+                        return bytes(rep)
+                    if ktype == "stick":
+                        amp = int((_cfg_get("input_bridge_kick_amp", 6000) if _cfg_get else 6000) or 6000)
+                        amp = max(0, min(32767, amp))
+                        lx = amp if (self.stats["kicks"] % 2) else -amp   # 交替方向更像真实操作
+                        rep = bytearray(to_report((btn, lt, rt, lx, ly, rx, ry)))
+                        rep[14] = 0x01
+                        return bytes(rep)
                     if self._kick_lt > 0:
                         # 引擎认的是"扳机量 >= 40"，所以保活必须动 LT。
                         # 但**取最大值**而不是覆盖：用户按住 LT 不放时（snap 不变、
