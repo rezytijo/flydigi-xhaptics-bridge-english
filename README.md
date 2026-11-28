@@ -1,6 +1,6 @@
 <img src="assets/icon-1024.png" width="104" height="104" alt="apex-haptic-bridge">
 
-# apex-haptic-bridge
+# xinput-haptic-bridge
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-2f81f7?style=flat-square)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-2f81f7?style=flat-square)](requirements.txt)
@@ -8,7 +8,7 @@
 [![188 offline tests](https://img.shields.io/badge/tests-252%20offline-3fb950?style=flat-square)](#测试)
 [![USB/IP bridge](https://img.shields.io/badge/bridge-USB%2FIP-8957e5?style=flat-square)](#架构)
 
-> 把一个「只认自家手柄」的音频力反馈引擎，接到第三方手柄的马达和扳机上。
+> 把一个「只认自家手柄」的音频力反馈引擎，接到**任意 Xbox XInput 协议手柄**的马达和扳机上——八爪鱼5、DualSense、Xbox 及任何被 Windows 识别为 XInput 的手柄。
 > A USB/IP device impersonation bridge that translates a proprietary audio-haptics engine's output into another controller's motor/trigger frames.
 
 个人项目的工程存档：**逆向一个私有 USB 协议，然后用 252 条离线回归把它钉住**。
@@ -23,7 +23,7 @@
 
 **apex-haptic-bridge** is a USB/IP device-impersonation bridge: it lets a proprietary
 audio-haptics engine — one that only talks to its own dongle — drive the motors and
-force-feedback triggers of another controller.
+force-feedback triggers of **any XInput gamepad** — Flydigi APEX 5, DualSense, Xbox and anything Windows recognises as an XInput device.
 
 The engine still does the hard part (audio capture, band weighting, transient detection,
 head/body/lock timing). This project only does **device translation** plus the stability
@@ -37,6 +37,26 @@ local device accepts.
 | Engine → USB frames (`0x57`) | captured by the virtual device |
 | Frames → third-party HID writes | this project |
 | Freeze / hot-plug / reconnect recovery | this project |
+
+## 输出后端：八爪鱼5（私有协议）与 XInput（通用协议）
+
+`motor_config.json` 的 `output_backend` 键二选一，热生效：
+
+| 后端 | 握把转子 | 扳机力反馈 | 适用 |
+|---|---|---|---|
+| `k5`（默认） | ✅ 全功能（D1 曲线/DPC 节流） | ✅ 自适应：轻阻力底座 + 包络机枪爆发（私有 0x51 协议） | 飞智八爪鱼5（有线） |
+| `xinput` | ✅ 标准 XInput 转子（任意手柄） | ⚠ 仅映射为转子脉冲串近似（通用协议无扳机 FFB） | 任意 Xbox 协议手柄 |
+
+`xinput` 模式通过标准 `XInputSetState` 驱动（ctypes，无厂商驱动依赖），
+`xinput_index` 选择手柄槽位（0-3，或 -1 自动扫描）。私有协议的扳机力反馈
+（0x51 阻力/爆发）是八爪鱼5 固件红利，通用协议物理上给不了。
+
+## 引擎波形卡
+
+面板"引擎波形"卡实时显示引擎诊断流的 7 通道波形（audioIn / grip / trigger 输出），
+数据来自引擎诊断 WebSocket（`diagnostics.wave.snapshot`，~31 帧/s），经桥接服务转发绘制。
+⚠ 该订阅与 urb 数据段卡死（dw 事件）存在相关性，默认关闭（`engine_wave: 0`），
+需要时在 `motor_config.json` 打开并自行观察。
 
 **Status** — second generation; supersedes
 [`gamepad-haptic-trigger-vibration-research`](https://github.com/senxppp/gamepad-haptic-trigger-vibration-research).

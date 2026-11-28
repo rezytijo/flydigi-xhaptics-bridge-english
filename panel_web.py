@@ -13,6 +13,9 @@ import sys
 import threading
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import engine_wave
+
 if getattr(sys, "frozen", False):
     BASE = os.path.dirname(sys.executable)
 else:
@@ -334,6 +337,14 @@ class Api:
             return {"ok": False, "message": "写配置失败"}
 
     # ---- 静音 ----
+    def engine_wave(self, channels=None):
+        """引擎侧波形（诊断流 wave.snapshot）：返回引擎最新一帧，整帧重画。
+        channels = 逗号分隔的通道名，只取要画的，省桥的载荷。"""
+        try:
+            return engine_wave.snapshot(channels=channels)
+        except Exception as e:
+            return {"ok": False, "status": "err: %s" % e, "channels": {}}
+
     def set_mute(self, on):
         try:
             if on:
@@ -508,6 +519,18 @@ def run(recycler=None, reloader=None, issues=None):
     import webview
 
     api = Api(recycler=recycler, reloader=reloader, issues=issues)
+    # ⚠ 波形采集默认关：它是引擎诊断流的"第二个订阅者"，每次连接/断开都与
+    # urb 数据段卡死（dw=88-117s，§38.3）强相关——隔离验证（§38.3 建议）未做前不启用。
+    # 想试：motor_config.json 加 "engine_wave": 1（风险自负）
+    import json as _json
+    try:
+        _cfgw = _json.load(open(CFG_PATH, encoding="utf-8")).get("engine_wave", 0)
+    except Exception:
+        _cfgw = 0
+    if _cfgw:
+        engine_wave.start()
+    else:
+        api.plog("引擎波形采集已关闭（与 117s 卡死相关，隔离验证未做）")
     ui = _ui_dir()
     index = os.path.join(ui, "index.html")
     if not os.path.isfile(index):

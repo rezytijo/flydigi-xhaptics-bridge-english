@@ -497,6 +497,15 @@ CFG = {
     "tr_min_iv_ms": 140,     # 写入最小间隔
     "tr_jump_bypass": 60,    # 大幅跳变放行
     "tr_head_floor": 40,     # 起头绝对门限
+    # ---- 输出后端选择（2026-11-28）：0x57/ep1 震动指令打到哪里 ----
+    "output_backend": "k5",  # "k5"=物理八爪鱼5 dongle（默认，现行行为完全不变）；
+                             # "xinput"=任意 Xbox 协议手柄（XInputSetState 直驱，
+                             # 见 engine_xinput.py；无 DPC，不限流）
+    "xinput_index": 0,       # XInput 槽位（output_backend=xinput 时生效）：
+                             # 0..3 固定槽位（默认 0）；-1=自动扫第一个在线槽位。
+                             # ⚠ 本机还有虚拟 2502 手柄占一个槽位，选错槽位
+                             # 会把震动打给虚拟设备（无手感）——用 xinput_caps.py
+                             # 或 trig_lab.py 的 scan_pads 确认物理手柄槽位。
 }
 
 
@@ -1163,17 +1172,31 @@ class K5:
             self._proc = None
 
     def _k5_send(self, pend):
-        """帧发往写进程（stdin 管道，微秒级返回；dongle 慢写发生在子进程）"""
+        """帧发往写进程（stdin 管道）。带 3 秒看门狗：子进程卡死在 dongle HID 写里
+        （2026-11-28 实锤：17:16:30 起写挂死→探针冻结→管道堆满→全部写阻塞→
+        电平永远停在最后值），杀掉重生即可恢复——dongle 句柄随进程死亡释放。"""
         if self._proc is None or self._proc.poll() is not None:
             self._spawn_writer()
         if self._proc is None or self._proc.stdin is None:
             return 0
-        try:
-            self._proc.stdin.write(bytes([len(pend)]) + bytes(pend))
-            self._proc.stdin.flush()
-            return len(pend)
-        except Exception:
+        done = threading.Event()
+        result = {"n": 0}
+
+        def _write():
+            try:
+                self._proc.stdin.write(bytes([len(pend)]) + bytes(pend))
+                self._proc.stdin.flush()
+                result["n"] = len(pend)
+            except Exception:
+                result["n"] = 0
+            done.set()
+
+        threading.Thread(target=_write, daemon=True).start()
+        if not done.wait(3.0):
+            print("[k5] ⚠ 写入 3s 无响应（子进程卡死）→ 重启写进程", flush=True)
+            self._spawn_writer()
             return 0
+        return result["n"]
 
     def _poll_flags(self):
         """静音与一次性命令。放在写线程里，天然串行，不会与 on_out 抢状态。
@@ -1979,10 +2002,15 @@ class UsbIpServer:
         conn.sendall(body)
         print("[usbip] IMPORT %s -> %d B" % (busid, len(body)), flush=True)
 
-    def _recv(self, conn, n):
+    def _recv(self, conn, n, deadline=None):
+        """收 n 字节；deadline=绝对时刻（秒），涓涓细流也逃不过总截止——
+        2026-11-28 教训：per-call 超时会被"每次都恰好来几个字节"绕过，
+        dw 一路涨到 86s。deadline 到点立即抛 socket.timeout。"""
         buf = b""
         while len(buf) < n:
-            chunk = conn.recv(n - len(buf))
+            if deadline is not None and _t.time() > deadline:
+                raise socket.timeout("deadline exceeded")
+            chunk = conn.recv(min(65536, n - len(buf)))
             if not chunk:
                 return None
             buf += chunk
@@ -2055,9 +2083,35 @@ class UsbIpServer:
             (command, seqnum, devid, direction, ep,
              tflags, tlen, sframe, npkts, interval) = struct.unpack(">IIIIIiIIII", hdr[:40])
             setup = hdr[40:48]
-            _t0d = _t.time()
-            data = self._recv(conn, tlen) if (direction == 0 and tlen > 0) else b""
+            # ---- 数据段看门狗（偶发冻结的根治层，2026-11-28）----
+            # 机制：OUT urb 的 48B 头到了但数据段迟到（Nagle×延迟ACK 死锁/VHCI 内部停顿）
+            # → 旧代码无限等 → urb 循环单线程全堵 → 引擎写超时连环 → 挂起（dw 实测 88-117s）。
+            # 新：300ms 没等到 → 立即回「错误完成」(status=-1) 让引擎的 WriteFile 马上失败
+            # 返回（流水线不堵，孤立失败不触发 3 连击挂起）→ 再排空迟到段保持字节流对齐；
+            # 排空超 5s = 流彻底坏 → 断开（引擎/VHCI 重连，app 内置 keepalive 兜底重挂）。
+            data = b""
             if direction == 0 and tlen > 0:
+                _t0d = _t.time()
+                try:
+                    data = self._recv(conn, tlen, deadline=_t.time() + 0.3)
+                except (socket.timeout, TimeoutError):
+                    # 数据段总截止 0.3s 未到齐（涓流绕过 per-call 超时的教训）→
+                    # 错误完成该 urb（引擎 WriteFile 立刻失败返回，流水线不堵），
+                    # 再排空迟到段；排空 5s 未齐 = 流彻底坏 → 断开重连。
+                    with _STATS_LOCK:
+                        _STATS["dw_watchdog"] = _STATS.get("dw_watchdog", 0) + 1
+                    ret = struct.pack(">IIIIIiiiii8x", 0x00000003, seqnum, 0, 0, 0,
+                                      -1, 0, 0, -1, 0)
+                    with self._send_lock:
+                        try:
+                            conn.sendall(ret)
+                        except Exception:
+                            pass
+                    try:
+                        self._recv(conn, tlen, deadline=_t.time() + 5.0)
+                    except Exception:
+                        s.close()
+                        return                      # 流彻底坏 → 断开重连
                 _dw = (_t.time() - _t0d) * 1000.0
                 if _dw > 8.0:
                     with _STATS_LOCK:
@@ -2212,7 +2266,21 @@ def main():
     ap.add_argument("--busid", default="1-1")
     args = ap.parse_args()
 
-    k5 = K5()
+    # 输出后端选择（2026-11-28）：motor_config.json 的 output_backend。
+    # 默认 "k5" → 与旧行为逐字节一致；"xinput" → engine_xinput.XInputBackend。
+    # K5._inst 统一改绑：_stats_watcher 按类属性读后端的分类计数
+    # （_dedup_hits/_wq/_wfail/_throt/_sloww/_phase，XInput 后端同名实现）。
+    backend = str(CFG.get("output_backend", "k5") or "k5").strip().lower()
+    if backend == "xinput":
+        try:
+            from engine_xinput import XInputBackend
+            k5 = XInputBackend(cfg_get=CFG.get)
+        except Exception as e:
+            print("[k5] XInput 后端加载失败，回落 K5: %r" % (e,), flush=True)
+            k5 = K5()
+    else:
+        k5 = K5()
+    K5._inst = k5
     dev = Apex6Virtual(busid=args.busid, k5=k5)
     print("=== Virtual Flydigi APEX 6 Pro v2 ===")
     print("  VID 0x%04X PID 0x%04X page 0xFFA0 in/out 32B  GetInfo features=0xFF" % (VID, PID))
