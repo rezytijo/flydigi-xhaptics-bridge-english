@@ -105,9 +105,20 @@ def _server_cmd():
 
 
 def server_start():
+    # 日志轮转（§40.7 待办）：server stdout 日志超 100MB 就改名 .1.log（只留一代），
+    # 防止再长出 2.5GB 巨型文件。只在启动时做一次，不碰 urb 线程的文件 I/O 红线。
+    _srv_log = os.path.join(BASE, "srv_out.log")
+    try:
+        if os.path.exists(_srv_log) and os.path.getsize(_srv_log) > 100 * 1024 * 1024:
+            _old = _srv_log + ".1"
+            if os.path.exists(_old):
+                os.remove(_old)
+            os.replace(_srv_log, _old)
+    except OSError:
+        pass
     p = subprocess.Popen(_server_cmd(),
                          cwd=BASE,
-                         stdout=open(os.path.join(BASE, "srv_out.log"), "ab"),
+                         stdout=open(_srv_log, "ab"),
                          stderr=subprocess.STDOUT,
                          creationflags=NO_WINDOW)
     _proc_srv["p"] = p
@@ -175,6 +186,63 @@ def engine_start():
             os.startfile(ENGINE)  # 需要提权时走 ShellExecute
         except Exception:
             pass
+    _last_engine_spawn[0] = time.time()
+
+
+# ---- 引擎看门狗（2026-11-22 自愈缺口 A）：引擎进程死亡无人拉起 = 整链假死 ----
+# 背景：23:48 引擎消失后 frames 冻结、内容全零，只能手动整套重启。
+# 15s 一查；进程消失且距上次拉起 ≥90s → engine_start() 自动补拉（防风暴冷却）。
+# app.ini 加 [watchdog] 段 engine = 0 可关（想手动管理引擎时）。
+_last_engine_spawn = [0.0]
+
+
+def _engine_alive():
+    try:
+        r = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq xHaptics Engine.exe", "/NH"],
+            capture_output=True, text=True, timeout=30,
+            creationflags=NO_WINDOW)
+        return "xhaptics" in (r.stdout or "").lower()
+    except Exception:
+        return True   # 探测失败按活着处理（宁可不拉，也别打乱正常节奏）
+
+
+def engine_watchdog_loop():
+    def watchdog_on():
+        try:
+            import configparser
+            ini = configparser.ConfigParser()
+            ini.read(os.path.join(BASE, "app.ini"), encoding="utf-8")
+            return ini.getint("watchdog", "engine", fallback=1) == 1
+        except Exception:
+            return True
+    while True:
+        time.sleep(15)
+        try:
+            if not ENGINE or not watchdog_on():
+                continue
+            if _engine_alive():
+                continue
+            now = time.time()
+            if now - _last_engine_spawn[0] < 90:
+                continue
+            _last_engine_spawn[0] = now
+            note("引擎看门狗：进程消失，自动拉起（冷却 90s）")
+            engine_start()
+            # 引擎重启 = usbip 客户端重启 = 设备重新挂载 → XUSB 槽位映射可能
+            # 丢失（§21.3 指纹：引擎永不点火）。等引擎起来后补一次设备重挂，
+            # 时序对齐 reload_inline 的实测经验（起引擎 → 等 → quick_cycle）。
+            def _reseat():
+                time.sleep(10)
+                try:
+                    with CHAIN_LOCK:   # 与 keepalive/reload 互斥（usbip 不能并发操作）
+                        quick_cycle()
+                    note("引擎看门狗：补挂设备完成")
+                except Exception as e:
+                    note("引擎看门狗：补挂跳过", e)
+            threading.Thread(target=_reseat, daemon=True).start()
+        except Exception as e:
+            note("引擎看门狗异常", e)
 
 
 def engine_kill():
@@ -325,6 +393,7 @@ def main():
 
     try:
         threading.Thread(target=keepalive_loop, daemon=True).start()
+        threading.Thread(target=engine_watchdog_loop, daemon=True).start()
         start_hotplug()
         run_panel()
     except Exception as e:

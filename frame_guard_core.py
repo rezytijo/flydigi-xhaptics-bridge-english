@@ -176,6 +176,19 @@ class Guard:
         self.triggers = 0
         self.recovered = 0
         self.escalations = 0
+        # 2026-11-22：frozen 形态下 sys.executable 是 app.exe，不能拿来跑
+        # python 脚本——回退到 app.ini 的 python 项（与 app.py 同源读取）。
+        self._py = sys.executable
+        if getattr(sys, "frozen", False):
+            try:
+                import configparser
+                ini = configparser.ConfigParser()
+                ini.read(os.path.join(base, "app.ini"), encoding="utf-8")
+                py = (ini.get("paths", "python", fallback="") or "").strip()
+                if py and os.path.isfile(py):
+                    self._py = py
+            except Exception:
+                pass
 
     # ---- I/O 层（测试可覆盖） ----
     def ages(self):
@@ -208,8 +221,11 @@ class Guard:
             self.log("[dry-run] 将执行 quick_cycle.py（设备快速重连）")
             return True
         try:
-            r = subprocess.run([sys.executable, "-I", "quick_cycle.py"],
-                               cwd=self.base, capture_output=True, timeout=90,
+            # timeout 从 90 提到 300：quick_cycle 现在内置槽位自验证（最多 3 次
+            # 重挂，2026-11-22），旧 90s 会在最坏情况下杀掉跑了一半的重挂，
+            # 把设备留在半 detached 状态。
+            r = subprocess.run([self._py, "-I", "quick_cycle.py"],
+                               cwd=self.base, capture_output=True, timeout=300,
                                creationflags=NO_WINDOW)
             self.log("quick_cycle 退出码=%d" % r.returncode)
             return r.returncode == 0
@@ -222,7 +238,7 @@ class Guard:
             self.log("[dry-run] 将执行 reload_chain.py（整套重载）")
             return True
         try:
-            r = subprocess.run([sys.executable, "-I", "reload_chain.py"],
+            r = subprocess.run([self._py, "-I", "reload_chain.py"],
                                cwd=self.base, capture_output=True, timeout=360,
                                creationflags=NO_WINDOW)
             self.log("reload_chain 退出码=%d" % r.returncode)

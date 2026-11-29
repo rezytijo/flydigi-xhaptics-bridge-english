@@ -247,6 +247,41 @@ function findSpec(key) {
   return { k: key, dec: 0 };
 }
 
+// ---- 三代处理模式开关：第一版(0,0) / D1(1,0) / 自适应 PCEN(1,1) ----
+const MODES = {
+  legacy: { rotor: 0, pcen: 0, label: '第一版（旧两级增益）' },
+  d1:     { rotor: 1, pcen: 0, label: 'D1（合并曲线）' },
+  pcen:   { rotor: 1, pcen: 1, label: '自适应（PCEN）' },
+};
+function syncMode(cfg) {
+  if (!cfg) return;
+  const pcen = Number(cfg.k5_pcen) === 1;
+  const merged = Number(cfg.k5_rotor_gain) === 1;
+  const mode = pcen ? 'pcen' : (merged ? 'd1' : 'legacy');
+  document.querySelectorAll('#mode-seg .seg').forEach((b) => {
+    b.classList.toggle('on', b.dataset.mode === mode);
+  });
+}
+function bindMode() {
+  document.querySelectorAll('#mode-seg .seg').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const m = MODES[btn.dataset.mode];
+      if (!m) return;
+      btn.disabled = true;
+      try {
+        await api()?.set_cfg('k5_rotor_gain', m.rotor);
+        await api()?.set_cfg('k5_pcen', m.pcen);
+        syncMode({ k5_rotor_gain: m.rotor, k5_pcen: m.pcen });
+        flash('已切到 ' + m.label);
+      } catch (e) {
+        flash('切换失败');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
 function applyCfg(cfg) {
   for (const list of Object.values(SPEC)) {
     for (const spec of list) {
@@ -264,12 +299,93 @@ function applyCfg(cfg) {
       }
     }
   }
+  syncMode(cfg);
 }
 
 // ---------- 状态 ----------
 function setLink(state, text) {
   $('#link').className = 'pill ' + (state || '');
   $('#link-text').textContent = text;
+}
+
+
+// ---------- 引擎波形（画法对齐引擎自带诊断页：每帧整帧重画，纵轴 ±1.0） ----------
+// 服务端只留引擎最新一帧，不拼接；这里按「第 i 点 = 原数组下标 i×stride」把整帧铺满画布。
+// 不假设时间轴（相邻帧不是整体右移，"1ms/样本滚动窗"是错的），所以不做外推。
+const WAVE_LANES = [
+  ['audioIn',      '音频输入', '#8a93f8'],
+  ['gripLeftOut',  '左握把',   '#5ad1c8'],
+  ['gripRightOut', '右握把',   '#e8b45a'],
+  ['gripOut',      '握把合并', '#e8e8ec'],
+];
+let _waveCache = null;      // {ok, age_ms, channels:{ch:{n,stride,v[]}}, fetchWall}
+let _waveSeq = 0;           // 轮询序号：桥偶尔回得慢时会有多个请求在途，旧结果晚到不许盖掉新帧
+
+let _waveSeqApplied = 0;
+
+async function pollWave() {
+  const seq = ++_waveSeq;
+  try {
+    const w = await api()?.engine_wave(WAVE_LANES.map((l) => l[0]).join(','));
+    if (seq < _waveSeqApplied) return;  // 已有更新的帧上屏，这次作废（徽标/画布都不动）
+    if (w && w.channels && Object.keys(w.channels).length) {
+      w.fetchWall = performance.now();
+      _waveCache = w;                    // 断流后仍留着最后一帧，只是徽标变红
+    }
+    _waveSeqApplied = seq;
+  } catch (e) { /* 桥没就绪/瞬断：下面按时间判徽标 */ }
+  const st = $('#wave-state');
+  if (st) {
+    const c = _waveCache;
+    const stale = c && performance.now() - c.fetchWall > 3000;
+    const text = !c ? '等待音频' : stale ? '断流' : '实时';
+    st.textContent = text;
+    st.style.color = text === '实时' ? 'var(--ok)' : (text === '断流' ? 'var(--bad)' : 'var(--dim)');
+  }
+  drawWaveFrame();
+}
+
+function drawWaveFrame() {
+  const cv = $('#wave-canvas');
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.fillStyle = '#08080a';
+  ctx.fillRect(0, 0, W, H);
+  const chs = (_waveCache && _waveCache.channels) || {};
+  const laneH = H / WAVE_LANES.length;
+  ctx.font = '11px "Segoe UI", system-ui, sans-serif';
+  ctx.textBaseline = 'top';
+  WAVE_LANES.forEach(([ch, label, color], li) => {
+    const top = laneH * li, mid = top + laneH / 2, amp = laneH * 0.42;
+    ctx.strokeStyle = '#1e1e25';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, Math.round(mid) + 0.5); ctx.lineTo(W, Math.round(mid) + 0.5);
+    ctx.stroke();
+    ctx.fillStyle = '#5f5f6a';
+    ctx.fillText(label, 8, top + 6);
+    const d = chs[ch];
+    const v = d && d.v;
+    if (!v || v.length < 2) return;
+    const n = v.length;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const x = (i / (n - 1)) * W;
+      const y = mid - Math.max(-1, Math.min(1, v[i])) * amp;
+      if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+    }
+    ctx.stroke();
+  });
+}
+
+let _waveTimer = null;
+function startWave() {
+  if (_waveTimer !== null) return;
+  pollWave();
+  _waveTimer = setInterval(pollWave, 50);   // 20Hz 拉最新一帧（4 通道 × ≤500 点）
 }
 
 async function poll() {
@@ -302,7 +418,31 @@ async function poll() {
     if (tstate) tstate.textContent = s.trig_mode || '—';
 
     $('#st-line').textContent = s.status_line || '';
+    // 引擎侧健康/报错（飞智自己的视角，诊断接口 15s 缓存）
+    const eng = s.engine;
+    const kEng = $('#k-eng');
+    if (kEng) {
+      if (eng) {
+        kEng.textContent = (eng.dev || '—') + ' · 会话' + (eng.sess || '—')
+          + ' · HID' + (eng.hid ? '连' : '断') + ' · 发' + (eng.fps ?? '—') + '/s'
+          + ' · 写失败' + (eng.wf ?? '—') + ' · ' + (eng.out === 'run' ? '输出中' : '停');
+        const eo = $('#eng-out');
+        if (eo) eo.textContent = eng.out === 'run' ? '输出中' : '停';
+        const row = $('#eng-err-row');
+        if (row) {
+          if (eng.err) { row.style.display = ''; $('#k-eng-err').textContent = eng.err; }
+          else row.style.display = 'none';
+        }
+      } else {
+        kEng.textContent = '诊断不可达（引擎没起或重启中）';
+        const eo = $('#eng-out');
+        if (eo) eo.textContent = '不可达';
+        const row = $('#eng-err-row');
+        if (row) row.style.display = 'none';
+      }
+    }
     $('#k-pid').textContent = s.engine_pid || '未运行';
+
     $('#k-link').textContent = s.handshake || '—';
 
     const rate = s.writes_per_s || 0;
@@ -405,11 +545,13 @@ window.addEventListener('pywebviewready', async () => {
   bindParams();
   bindActions();
   bindTabs();
+  bindMode();
   sizeCanvas();
   const cfg = await api()?.cfg();
   if (cfg) applyCfg(cfg);
   setInterval(poll, 250);
   poll();
+  startWave();
   requestAnimationFrame(frame);
 });
 

@@ -13,6 +13,9 @@ import sys
 import threading
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import engine_wave
+
 if getattr(sys, "frozen", False):
     BASE = os.path.dirname(sys.executable)
 else:
@@ -26,17 +29,137 @@ MUTE = os.path.join(BASE, "mute.flag")   # 服务端每秒看一次，存在=静
 CMD = os.path.join(BASE, "cmd.txt")      # 服务端每 0.5 秒看一次，取走即删
 
 
+_CFG_WLOCK = threading.Lock()      # 面板内所有配置写串行化
+
+
+def _write_cfg_atomic(cfg):
+    """配置文件原子写。
+
+    ⚠ 2026-11-22 两次事故教训：
+      ① 两个进程并发 json.dump → 双尾 "}}"（JSONDecodeError: Extra data）→
+         面板读失败静默回退 → 预算显示 12.5；
+      ② 共享同一个 .tmp 路径的"原子写"仍会坏：两次快速写（用户连点主题切换）
+         在 tmp 上交错，replace 时把上一份文档的尾巴带进正式文件（同款双尾）。
+    所以：tmp 必须唯一（pid+时钟），面板内写全部串行化，读失败走自愈。
+    """
+    import os as _os
+    tmp = "%s.tmp.%d.%d" % (CFG_PATH, _os.getpid(), int(time.time() * 1000))
+    with _CFG_WLOCK:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=1)
+        for _i in range(6):                   # 读句柄占用瞬间会让 replace 拒绝，短重试
+            try:
+                _os.replace(tmp, CFG_PATH)
+                break
+            except PermissionError:
+                _t.sleep(0.02)
+
+
+def _load_cfg_salvage():
+    """读配置 + 损坏自愈：解析失败就渐进剥尾抢救，成功则顺手把好版本写回。
+
+    返回 (cfg 或 None, 是否修复过)。
+    """
+    try:
+        raw = open(CFG_PATH, "r", encoding="utf-8").read()
+    except Exception:
+        return None, False
+    try:
+        return json.loads(raw), False
+    except Exception:
+        pass
+    for trim in range(1, 6):                      # 渐进剥尾（双尾/半写都救得回）
+        try:
+            cfg = json.loads(raw[:len(raw) - trim])
+        except Exception:
+            continue
+        try:
+            _write_cfg_atomic(cfg)                # 自愈：好版本立刻写回
+        except Exception:
+            pass
+        return cfg, True
+    return None, False
+
+
 def _budget_per_s():
     """写入预算分母 = 1/k5_min_iv。
     界面曾经写死 12.5：只要把 min_iv 调小（用户为了降延迟一定会调），读数就会
     "长期超预算"，看着像链路故障，其实只是预算变宽了（2026-11-21 被这个误导过）。
     """
     try:
-        with open(CFG_PATH, "r", encoding="utf-8") as f:
-            iv = float(json.load(f).get("k5_min_iv", 0.08) or 0.08)
+        cfg, _ = _load_cfg_salvage()
+        iv = float((cfg or {}).get("k5_min_iv", 0.08) or 0.08)
     except Exception:
         iv = 0.08
     return round(1.0 / max(0.02, iv), 1)
+
+
+# ---- 引擎侧健康/报错（§28-B3 的诊断 API 进面板，2026-11-22 用户提案）----
+# 引擎自己的报错（lastFailure/output.lastError/writeFailures）以前只能开
+# 飞智的诊断页肉眼看，现在直接搬进我们的界面。token 流与
+# tools/engine_diag_snapshot.py 相同：页面 meta ui-token → /api/engine/version
+# 换 accessToken → Bearer /api/diagnostics/runtime-inspection。
+# 缓存 15s：前端 ~4 次/秒轮询 state()，不能每次都打引擎的三个 HTTP 接口。
+import re as _re
+import urllib.request as _ureq
+
+_ORIGIN = "http://127.0.0.1:18757"
+_ENG = {"d": None, "t": 0.0, "prev_frames": None, "prev_t": None,
+        "fps": "—", "wf": None, "lock": threading.Lock()}
+
+
+def _engine_fetch():
+    html = _ureq.urlopen(_ureq.Request(_ORIGIN + "/diagnostics/"), timeout=8).read().decode("utf-8", "replace")
+    m = _re.search(r'name="gpa6-ui-token" content="([^"]+)"', html)
+    if not m:
+        raise RuntimeError("页面无 ui-token")
+    req = _ureq.Request(_ORIGIN + "/api/engine/version", headers={
+        "X-Engine-UI-Token": m.group(1), "X-Engine-UI-Path": "/diagnostics/"})
+    at = json.loads(_ureq.urlopen(req, timeout=8).read()).get("accessToken")
+    if not at:
+        raise RuntimeError("version 无 accessToken")
+    req = _ureq.Request(_ORIGIN + "/api/diagnostics/runtime-inspection",
+                        headers={"Authorization": "Bearer " + at})
+    return json.loads(_ureq.urlopen(req, timeout=8).read())
+
+
+def _engine_cached():
+    with _ENG["lock"]:
+        now = time.time()
+        if _ENG["d"] is None or now - _ENG["t"] > 15.0:
+            try:
+                d = _engine_fetch()
+                hid = ((d.get("backendRuntime") or {}).get("realtimeAudio") or {}).get("hid") or {}
+                frames = hid.get("framesSent")
+                if isinstance(frames, int):
+                    if _ENG["prev_frames"] is not None and now - (_ENG["prev_t"] or 0) > 1:
+                        _ENG["fps"] = "%.0f" % ((frames - _ENG["prev_frames"]) / (now - _ENG["prev_t"]))
+                    _ENG["prev_frames"], _ENG["prev_t"] = frames, now
+                _ENG["wf"] = hid.get("writeFailures")
+                _ENG["d"], _ENG["t"] = d, now
+            except Exception:
+                _ENG["d"], _ENG["t"] = None, now   # 引擎没起/重启中：下次再试
+        d = _ENG["d"]
+        if d is None:
+            return None
+        dev = d.get("device") or {}
+        sess = d.get("session") or {}
+        ra = (d.get("backendRuntime") or {}).get("realtimeAudio") or {}
+        hid = ra.get("hid") or {}
+        out = ra.get("output") or {}
+        lf = d.get("lastFailure")
+        err = (out.get("lastError") or "").strip()
+        if not err and lf:
+            err = json.dumps(lf, ensure_ascii=False)[:120]
+        return {
+            "dev": dev.get("state") or "—",
+            "sess": sess.get("state") or "—",
+            "hid": 1 if hid.get("connected") else 0,
+            "fps": _ENG["fps"],
+            "wf": _ENG["wf"] if _ENG["wf"] is not None else "—",
+            "err": err,
+            "out": "run" if out.get("running") else "stop",
+        }
 
 
 def _ui_dir():
@@ -202,11 +325,11 @@ class Api:
         if is_float:
             v = round(v, 3)
         try:
-            with open(CFG_PATH, "r", encoding="utf-8") as f:
-                cfg = json.load(f, object_pairs_hook=collections.OrderedDict)
+            cfg, _fixed = _load_cfg_salvage()
+            if cfg is None:
+                return {"ok": False, "message": "配置损坏且无法抢救"}
             cfg[key] = v
-            with open(CFG_PATH, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, ensure_ascii=False, indent=1)
+            _write_cfg_atomic(cfg)
             self.plog("%s = %s（热加载约 1s）" % (key, v))
             return {"ok": True, "message": "%s 已改为 %s" % (key, v)}
         except Exception as e:
@@ -214,6 +337,14 @@ class Api:
             return {"ok": False, "message": "写配置失败"}
 
     # ---- 静音 ----
+    def engine_wave(self, channels=None):
+        """引擎侧波形（诊断流 wave.snapshot）：返回引擎最新一帧，整帧重画。
+        channels = 逗号分隔的通道名，只取要画的，省桥的载荷。"""
+        try:
+            return engine_wave.snapshot(channels=channels)
+        except Exception as e:
+            return {"ok": False, "status": "err: %s" % e, "channels": {}}
+
     def set_mute(self, on):
         try:
             if on:
@@ -347,16 +478,18 @@ class Api:
             "handshake": handshake,
             "trig_mode": self._last_mode,
             "status_line": line,
+            # 引擎侧健康/报错（飞智自己的视角，15s 缓存）
+            "engine": _engine_cached(),
             "muted": self.muted(),
             "log": list(self._log)[-40:],
         }
 
 
-def _dark_titlebar(title, timeout=8.0):
-    """把系统标题栏切成深色。
+def _dark_titlebar(title, timeout=8.0, dark=False):
+    """把系统标题栏切成深/浅色（2026-11-22 界面改苹果浅色系 → 默认 light）。
 
-    WebView2 只管内容区，标题栏是 DWM 画的——不改就是白条压在深色界面上，
-    一眼就是"半成品"。DWMWA_USE_IMMERSIVE_DARK_MODE：新版本 20，旧版本 19。
+    WebView2 只管内容区，标题栏是 DWM 画的——颜色不合就是"半成品"。
+    DWMWA_USE_IMMERSIVE_DARK_MODE：新版本 20，旧版本 19。
     """
     def work():
         try:
@@ -373,7 +506,7 @@ def _dark_titlebar(title, timeout=8.0):
             if not hwnd:
                 return
             dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
-            val = ctypes.c_int(1)
+            val = ctypes.c_int(1 if dark else 0)
             for attr in (20, 19):
                 dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), attr,
                                           ctypes.byref(val), ctypes.sizeof(val))
@@ -386,17 +519,29 @@ def run(recycler=None, reloader=None, issues=None):
     import webview
 
     api = Api(recycler=recycler, reloader=reloader, issues=issues)
+    # ⚠ 波形采集默认关：它是引擎诊断流的"第二个订阅者"，每次连接/断开都与
+    # urb 数据段卡死（dw=88-117s，§38.3）强相关——隔离验证（§38.3 建议）未做前不启用。
+    # 想试：motor_config.json 加 "engine_wave": 1（风险自负）
+    import json as _json
+    try:
+        _cfgw = _json.load(open(CFG_PATH, encoding="utf-8")).get("engine_wave", 0)
+    except Exception:
+        _cfgw = 0
+    if _cfgw:
+        engine_wave.start()
+    else:
+        api.plog("引擎波形采集已关闭（与 117s 卡死相关，隔离验证未做）")
     ui = _ui_dir()
     index = os.path.join(ui, "index.html")
     if not os.path.isfile(index):
         raise RuntimeError("缺少界面文件: %s" % index)
 
     api.plog("界面载入 %s" % os.path.basename(index))
-    _dark_titlebar("haptics bridge")
+    _dark_titlebar("haptics bridge", dark=True)
     w = webview.create_window(
         "haptics bridge", url=index, js_api=api,
         width=1040, height=812, min_size=(760, 560),
-        background_color="#08080a", text_select=False, easy_drag=False,
+        background_color="#000000", text_select=False, easy_drag=False,
     )
     webview.start(debug=False, http_server=False)
     return w

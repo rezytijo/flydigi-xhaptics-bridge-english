@@ -68,6 +68,21 @@ def _read(idx):
                                g.sThumbLX, g.sThumbLY, g.sThumbRX, g.sThumbRY)
 
 
+# ---- 虚拟槽位身份判据（§27，2026-11-22 IN 停驻限速配套）----
+# 服务端每发一份 ep1 IN 应答就计数一次；虚拟设备槽位的 dwPacketNumber 增量
+# 与这个计数严格同步（每个完成的 urb = 一次包号 +1，实测 16k/s 时代成立）。
+# 于是"增量匹配"就是速率无关的虚拟槽位指纹：IN 停驻限速到 600/s 后旧的
+# 速率指纹（≥2000/s）失效，物理手柄（119~1000/s）与虚拟（600/s）速率重叠，
+# 只有这个计数判据还站得住。
+_IN_SENT_GETTER = None
+
+
+def set_in_sent_getter(fn):
+    """由 usbip_apex6 注入：返回"已应答 ep1 IN 计数"的可调用（线程安全）。"""
+    global _IN_SENT_GETTER
+    _IN_SENT_GETTER = fn
+
+
 def to_report(snap):
     """快照 → 20B Xbox360/XInput 输入报告（xusb22 认的格式）。
 
@@ -112,11 +127,13 @@ def _is_idle(snap):
 def find_physical(probe_s=0.8):
     """找出物理手柄所在的槽位。
 
-    判据：连接中 + 包号在涨（>=20 包/s，排除"没被轮询的死设备"），
-          然后在候选里取**刷新率最低**的那个。
-    为什么取最低而不是卡一个绝对值区间：我们自己的虚拟设备被驱动高频轮询
-    （实测 16k 包/s，物理约 0.9k），两者差 10 倍以上，"取最低"比"卡区间"稳，
-    物理手柄被高频轮询时也不会误判。
+    判据分两层（§27 起以第一层为准）：
+    1. **身份判据（速率无关）**：槽位包号增量 ≈ 服务端已应答 ep1 IN 计数增量
+       （±25%）→ 是我们自己的虚拟设备，**绝不做"物理"候选**——这是自回声
+       （读到自己的注入回声）的唯一可靠防线。IN 停驻限速后虚拟 600/s 与物理
+       119~1000/s 速率重叠，旧的"取最低速率"会选错槽位。
+    2. **兜底判据**：取不到服务端计数（桥单测/计数不可用）时退回旧逻辑——
+       连接中 + 包号在涨（>=20 包/s）+ 候选里取刷新率最低的。
     返回 (idx, rate) 或 (None, {}) 表示无法确定。
     """
     if _get_state is None:
@@ -128,7 +145,20 @@ def find_physical(probe_s=0.8):
             first[i] = r[0]
     if not first:
         return None, {}
+    getter = _IN_SENT_GETTER
+    sent0 = None
+    if getter:
+        try:
+            sent0 = getter()
+        except Exception:
+            sent0 = None               # 计数不可用 → 退回旧速率判据，不致命
     time.sleep(probe_s)
+    sent_delta = None
+    if getter and sent0 is not None:
+        try:
+            sent_delta = getter() - sent0
+        except Exception:
+            sent_delta = None
     info, best = {}, None
     for i, p0 in first.items():
         r = _read(i)
@@ -136,6 +166,11 @@ def find_physical(probe_s=0.8):
             continue
         rate = (r[0] - p0) / probe_s
         info[i] = round(rate, 1)
+        # 身份判据：包号增量与服务端应答计数同步 → 虚拟槽位，直接排除
+        if sent_delta is not None and sent_delta >= 30:
+            tol = max(20.0, 0.25 * sent_delta)
+            if abs((r[0] - p0) - sent_delta) <= tol:
+                continue            # 自己的回声，绝不认成物理手柄
         if rate < 20.0:            # 没被轮询（或刚拔出）→ 不做候选
             continue
         if best is None or rate < info.get(best, 1e18):
@@ -174,6 +209,10 @@ class Bridge:
     def report(self):
         """新鲜快照 → 20B 报告；没有就返回 None（调用方回落假半扣）。
 
+        测试注入（2026-11-22 双扳机调查）：input_bridge_test_rt > 0 时恒定注入
+        右扳机按压（0..255），并跳过保活踢（左扳机自动输出暂停，用户指令）。
+        热加载生效；设 0 恢复正常。
+
         ⚠ 必须保活：引擎盯着输入端点，约 **10.9 秒**（实测两次都精确停在 1359 帧
         = 10.87s）完全没有"像有人在操作"的变化，就直接停止出流（frames 归零、
         只剩 client connected 在刷），而且再也不会自己恢复。
@@ -186,6 +225,20 @@ class Bridge:
           · 摇杆 ±1 一起留着（双保险，且对游戏无害）。
         静止时才打脉冲；用户一动，立刻原样输出真值。
         """
+        # 测试注入优先（双扳机调查 2026-11-22）：test_lt/test_rt 恒定注入左/右
+        # 扳机（0..255 热加载），任一 >0 即走注入路径并跳过保活踢；未被注入的
+        # 一侧透传真实值。设 0 恢复正常。⚠ 关闭注入必须把值改成 0——load_cfg
+        # 是 update 合并语义（修复前删键不生效，会污染后续实验）。
+        _cfg_get = getattr(self, "_cfg_get", None)
+        lt_test = int((_cfg_get("input_bridge_test_lt", 0) if _cfg_get else 0) or 0)
+        rt_test = int((_cfg_get("input_bridge_test_rt", 0) if _cfg_get else 0) or 0)
+        if (lt_test > 0 or rt_test > 0) and self._slot is not None and self._snap is not None:
+            btn, lt, rt, lx, ly, rx, ry = self._snap
+            rep = to_report((btn,
+                             max(0, min(255, lt_test)) if lt_test > 0 else lt,
+                             max(0, min(255, rt_test)) if rt_test > 0 else rt,
+                             lx, ly, rx, ry))
+            return bytes(rep)
         if self._slot is None or self._snap is None:
             return None
         snap = self._snap
@@ -205,6 +258,27 @@ class Bridge:
                         self._tick = 1
                         self.stats["kicks"] += 1
                     btn, lt, rt, lx, ly, rx, ry = snap
+                    # 踢载体热选（2026-11-22 用户提案"化简成摇杆操作"）：
+                    #   kick_type="lt"（默认/历史行为）：LT 方波——引擎认"扳机量>=40"，
+                    #     但 LT 在游戏里=瞄准/刹车，16% 半按有轻微误触风险；
+                    #   kick_type="stick"：LX 方波（±kick_amp，0↔+amp 交替）——只在大
+                    #     幅度下引擎才认（±1 实测无效），游戏死区通常 8~25%，18% 可能
+                    #     引起轻微视角漂移。两者都只在"完全松手 2.5s 后"才打，玩着时
+                    #     不会出现（_is_idle 门控），副作用窗口=完全闲置时。
+                    ktype = str(_cfg_get("input_bridge_kick_type", "lt") or "lt") if _cfg_get else "lt"
+                    if ktype == "btn":
+                        # 按键踢（实验，2026-11-22）：A 键方波——补完活动判据映射
+                        btn = (btn or 0) | 0x1000
+                        rep = bytearray(to_report((btn, lt, rt, lx, ly, rx, ry)))
+                        rep[14] = 0x01
+                        return bytes(rep)
+                    if ktype == "stick":
+                        amp = int((_cfg_get("input_bridge_kick_amp", 6000) if _cfg_get else 6000) or 6000)
+                        amp = max(0, min(32767, amp))
+                        lx = amp if (self.stats["kicks"] % 2) else -amp   # 交替方向更像真实操作
+                        rep = bytearray(to_report((btn, lt, rt, lx, ly, rx, ry)))
+                        rep[14] = 0x01
+                        return bytes(rep)
                     if self._kick_lt > 0:
                         # 引擎认的是"扳机量 >= 40"，所以保活必须动 LT。
                         # 但**取最大值**而不是覆盖：用户按住 LT 不放时（snap 不变、
@@ -296,6 +370,7 @@ def start_if_enabled(cfg_get):
                            idle_kick_ms=int(cfg_get("input_bridge_idle_ms", 400) or 400),
                            kick_lt=int(cfg_get("input_bridge_kick_lt", 6) or 0),
                            idle_after_ms=int(cfg_get("input_bridge_idle_after_ms", 2500) or 0))
+            _INST._cfg_get = cfg_get   # 测试注入等热参数读取用（report 里安全 getattr）
             _INST.start()
         return _INST
 

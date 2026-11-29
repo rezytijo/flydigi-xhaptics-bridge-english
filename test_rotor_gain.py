@@ -258,6 +258,58 @@ def main():
 
     # 14.（已挪到 main 开头：默认值断言必须在任何 set_cfg 之前）
 
+    # ---- 15. D5+PCEN 前端（k5_pcen=1，2026-11-22）----
+    # 正弦床 + 尾帧打击；钉值为实现特征化（相位相关，改公式必须同步改钉值）。
+    def sine_pkt(amp, phase, tail=None):
+        import math as _mm
+        out = bytearray()
+        for i in range(8):
+            v = int(amp * _mm.sin(2 * _mm.pi * (phase + i) / 16))
+            if tail is not None and i == 7:
+                v = tail
+            out += bytes((0 + 128, max(-127, min(127, v)) + 128, 0 + 128))
+        return bytes(out)
+
+    def run_bed_pcen(amp, n=200):
+        set_cfg(dict(MER, k5_pcen=1))
+        new._57_reset()
+        for i in range(n):
+            new.decode_57(sine_pkt(amp, i))
+        time.sleep(0.2)                     # 让闩锁在真实时间下过期
+        return new.decode_57(sine_pkt(amp, n))[1]
+
+    set_cfg(dict(MER, k5_pcen=1))
+    new._57_reset()
+    for _ in range(400):
+        new.decode_57(body_l([30] * 8))
+    time.sleep(0.2)
+    l_dc = new.decode_57(body_l([30] * 8))[1]
+    check("PCEN: 恒定直流 → 0（去直流收敛）", l_dc == 0, str(l_dc))
+
+    l_bed10 = run_bed_pcen(10)
+    check("PCEN: 静床(±10正弦) = 100", l_bed10 == 100, str(l_bed10))
+    l_hit = new.decode_57(sine_pkt(10, 200, tail=30))[1]
+    check("PCEN: 静床起手(尾帧30) = 162（打击感）", l_hit == 162, str(l_hit))
+    l_bed40 = run_bed_pcen(40)
+    check("PCEN: 响床(±40正弦) = 111（绝对层级保序）", l_bed40 == 111, str(l_bed40))
+    l_big = new.decode_57(sine_pkt(40, 201, tail=120))[1]
+    check("PCEN: 极限起手 = 223（<255 不饱和）", l_big == 223, str(l_big))
+
+    # t 通道在 PCEN 模式下同样隔离
+    set_cfg(dict(MER, k5_pcen=1))
+    new._57_reset()
+    b2p = bytearray()
+    for _ in range(8):
+        b2p += bytes((60 + 128, 30 + 128, 0 + 128))
+    t_p = new.decode_57(bytes(b2p))[0]
+    check("PCEN 模式 t 通道 = 142（标定隔离）", t_p == 142, str(t_p))
+
+    # k5_pcen=0 → 旧路径逐字节（用现有 legacy 钉值快速复核三点）
+    reset_legacy()
+    spot = all(new._level_from_rms(r) == LEGACY_PINS[r] for r in (4, 32, 127))
+    check("k5_pcen=0 旧曲线钉值复核（4/32/127）", spot,
+          str([new._level_from_rms(r) for r in (4, 32, 127)]))
+
     n_pass = sum(results)
     print("=== %d/%d PASS ===" % (n_pass, len(results)))
     return 0 if n_pass == len(results) else 1

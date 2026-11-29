@@ -146,7 +146,11 @@ def main():
                                    8, 16, 24, 32, 40, 48, 56, 64))
 
     # --- 1. 正常路径零回归（与最初版本逐字节对照） ---
+    # 钉子只圈旧路径：trig_route（按压路由，2026-11-22 新增）会按桥快照换写入
+    # 侧，离线环境快照全零 → 侧2，与旧版侧1 不可比。关掉再钉字节。
+    new.CFG["trig_route"] = 0
     new_t = trig_frames(new, NEW_EXTRA)
+    new.CFG["trig_route"] = 1
     if old is None:
         skip("decode_57 输出与修复前一致")
         skip("0x12 转子帧与修复前字节一致")
@@ -450,14 +454,22 @@ def main():
     # 被放在读循环里 → 每 5 秒冻结输入 760ms（游戏里摇杆每 5 秒僵一下）。
     # 这条用例把"重扫必须在独立线程"钉死：让 find_physical 故意慢 0.6s，
     # 读次数仍须照常增长。改回内联重扫时这里会立刻掉到 0。
+    # 2026-11-22：_read 桩化——本用例验证的是线程结构，不应依赖真实设备。
+    # （HidHide 隐藏物理后，测试进程读物理槽位会连续 miss，100 次后桥按
+    #   "拔出放弃"设计停读，读数冻结 → 真 XInput 会让这条用例环境性误报。）
     import time as _t
     _orig_find = xb.find_physical
+    _orig_read = xb._read
 
     def _slow_find(probe_s=0.8):
         _t.sleep(0.6)
         return 0, {0: 100.0}
 
+    def _stub_read(idx):
+        return int(_t.time() * 1000), (0, 0, 0, 0, 0, 0, 0)
+
     xb.find_physical = _slow_find
+    xb._read = _stub_read
     try:
         bb = xb.Bridge(hz=200).start()
         _t.sleep(1.5)                      # 首扫 0.6s 完成后应已接管
@@ -467,6 +479,7 @@ def main():
         bb.stop()
     finally:
         xb.find_physical = _orig_find
+        xb._read = _orig_read
     check("槽位重扫不阻塞读线程（0.8s 内读次数仍增长 >50）", _n1 - _n0 > 50,
           "%d → %d" % (_n0, _n1))
 
@@ -545,6 +558,53 @@ def main():
             _t.sleep(0.01)
         check("玩家在操作时不伪造扳机（%s）" % _label, 40 not in _seen,
               "LT 取值 %s" % sorted(_seen))
+
+    # --- 9e. 扳机按压路由 _route_sides（2026-11-22 双扳机调查定案）---
+    # 引擎机制（诊断页截图实证）：0x57 只有一路扳机音频信号，按设备自己的
+    # 按压状态路由——无按压→侧2（默认右）、左按→侧1、右按→侧2、双按→双侧；
+    # 路由阈值 ∈ (40, 45]，保活踢的 LT=40 恰在门槛下不得误路由。
+    _kr = make(new, NEW_EXTRA)
+    _saved_inst = xb._INST
+    _save_tr = new.CFG["trig_route"]
+    _save_thr = new.CFG["trig_route_thr"]
+    _save_rm = new.CFG["rt_mode"]
+
+    class _FakeInst:
+        def __init__(self, snap):
+            self._snap = snap
+
+    try:
+        new.CFG["trig_route"] = 1
+        new.CFG["trig_route_thr"] = 45
+        xb._INST = _FakeInst((0, 0, 0, 0, 0, 0, 0))
+        check("路由：无按压→侧2（引擎默认右）", _kr._route_sides() == [2])
+        xb._INST = _FakeInst((0, 100, 0, 0, 0, 0, 0))
+        check("路由：左按 100→侧1", _kr._route_sides() == [1])
+        xb._INST = _FakeInst((0, 0, 200, 0, 0, 0, 0))
+        check("路由：右按 200→侧2", _kr._route_sides() == [2])
+        xb._INST = _FakeInst((0, 80, 120, 0, 0, 0, 0))
+        check("路由：双按→双侧", _kr._route_sides() == [1, 2])
+        xb._INST = _FakeInst((0, 40, 0, 0, 0, 0, 0))
+        check("路由：左按 40（阈值下）→侧2（保活踢不误路由）", _kr._route_sides() == [2])
+        xb._INST = None
+        check("路由：桥不可用→侧2", _kr._route_sides() == [2])
+        xb._INST = _FakeInst((0, 100, 0, 0, 0, 0, 0))
+        _q0 = list(_kr._trig_q)
+        _kr.trigger(1, 2, 0, 1, 130, 50)
+        _sides_hit = [f[6] for f in _kr._trig_q if len(f) > 7]   # payload[1]=side
+        check("trigger() 走路由：左按只产生侧1 帧", _sides_hit == [1],
+              "%d 帧 side=%s" % (len(_kr._trig_q) - len(_q0), _sides_hit))
+        new.CFG["trig_route"] = 0
+        new.CFG["rt_mode"] = "mirror"
+        _kr._route_sides_cache = None
+        check("路由关闭+mirror→双侧（旧逻辑保留）", _kr._route_sides() == [1, 2])
+        new.CFG["rt_mode"] = "idle"
+        check("路由关闭+idle→指定侧（旧逻辑保留）", _kr._route_sides(1) == [1])
+    finally:
+        xb._INST = _saved_inst
+        new.CFG["trig_route"] = _save_tr
+        new.CFG["trig_route_thr"] = _save_thr
+        new.CFG["rt_mode"] = _save_rm
 
     bad = [r for r in results if not r[1]]
     print("\n=== %d/%d PASS%s ===" % (len(results) - len(bad), len(results),

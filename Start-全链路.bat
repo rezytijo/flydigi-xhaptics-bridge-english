@@ -12,12 +12,12 @@ echo   完成后放音乐即震
 echo ============================================
 python -I reload_chain.py
 start "自动维持器" /min python -I auto_keepalive.py
+start "马达控制台" python -I motor_panel.py
 rem 守护优先用 Python 3.12（hidapi 可用、探测零子进程）；换机器无此路径时退回 PATH python
 rem 如需临时禁用：set NO_HOTPLUG=1 后再运行本脚本
 if not "%NO_HOTPLUG%"=="1" (
-    set "PY312=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
-if exist "%PY312%" (
-        start "热插拔重载守护" /min "%PY312%" -I hotplug_reload.py
+    if exist "C:\Users\xpppj\AppData\Local\Programs\Python\Python312\python.exe" (
+        start "热插拔重载守护" /min "C:\Users\xpppj\AppData\Local\Programs\Python\Python312\python.exe" -I hotplug_reload.py
     ) else (
         start "热插拔重载守护" /min python -I hotplug_reload.py
     )

@@ -70,6 +70,19 @@
         </div>
         <p class="note" id="note">参数热加载，约 1 秒生效。</p>
       </section>
+
+      <section class="card">
+        <div class="card-head"><h2>引擎</h2><span class="hint" id="eng-out">—</span></div>
+        <div class="kv"><span>引擎侧</span><b id="k-eng">—</b></div>
+        <div class="kv" id="eng-err-row" style="display:none"><span>报错</span><b id="k-eng-err">—</b></div>
+        <p class="note">数据来自引擎诊断接口，15 秒缓存；报错非空才显示。</p>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>引擎波形</h2><span class="hint" id="wave-state">—</span></div>
+        <canvas id="wave-canvas" width="880" height="240"></canvas>
+        <p class="note">grip 左/右/合 + audioIn（引擎诊断流实时波形，~31 帧/s）。</p>
+      </section>
     </div>
 
     <section class="card log-card">
@@ -80,6 +93,20 @@
 
   <!-- ============ 马达 ============ -->
   <div class="view" data-view="motor">
+    <section class="card">
+      <div class="card-head"><h2>处理模式</h2><span class="hint">三代曲线切换 · 约 1 秒生效</span></div>
+      <div class="mode-seg" id="mode-seg">
+        <button class="seg" data-mode="legacy">第一版 · 旧两级</button>
+        <button class="seg" data-mode="d1">D1 · 合并曲线</button>
+        <button class="seg" data-mode="pcen">自适应 · PCEN</button>
+      </div>
+      <p class="note">
+        <b>第一版</b>：floor + boost 两级串联，最早的回滚用曲线；
+        <b>D1</b>：单级转子合并曲线，当前主力；
+        <b>自适应</b>：PCEN 能量归一——小声自动提、大声自动压，打击保留绝对对比度。
+        切换同时写入 k5_rotor_gain 与 k5_pcen 两个键。
+      </p>
+    </section>
     <div class="grid2">
       <section class="card">
         <div class="card-head"><h2>握把马达</h2><span class="hint">转子补偿</span></div>

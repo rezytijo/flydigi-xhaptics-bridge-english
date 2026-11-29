@@ -60,7 +60,22 @@ def open_dev():
     for d in hid.enumerate(VID, PID):
         if d.get("usage_page") == 0xFFA0:
             dev = hid.device()
-            dev.open_path(d["path"])
+            try:
+                # 设备重挂竞态时 enumerate 会列到已消失的实例，open_path 直接抛
+                # ——不接住的话写进程启动即死（服务端虽有重生兜底，但会多一轮假死）
+                dev.open_path(d["path"])
+            except Exception as e:
+                try:
+                    dev.close()
+                except Exception:
+                    pass
+                try:   # windowed 冻结环境 sys.stderr 可能为 None，落文件才可靠
+                    with open(LOG, "a", encoding="utf-8") as f:
+                        f.write("[%s] open_path 失败(竞态/权限): %r\n"
+                                % (time.strftime("%H:%M:%S"), e))
+                except Exception:
+                    pass
+                return None
             dev.set_nonblocking(1)
             dev.write([0x03, 0x5A, 0xA5, 0x12, 0x04, 0, 0])  # 启动清电平
             # 扳机常态化：双侧轻阻力（mode 1 Race，官方刹车阻力参数 [0,1,0,0]）
