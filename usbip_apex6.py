@@ -162,12 +162,21 @@ def getinfo_frame():
     p = bytearray(26)
     p[0] = 0x96
     p[1] = 0x01
-    # 固件版本槽（RE 笔记 §0x01：非零在 (10,11)(14,15)(18,19)(22,23)，步进4，BCD nibble 编码）
-    # 真机样例：9.0.4.4/0.1.0.9/0.1.4.2/1.0.5.0 → slot0=主控、slot3=RF；slot1/2=SI/屏幕（顺序待网页验证）
+    # 电量槽（偏移 6）：低 nibble=batteryLevel(0-10 格)，高 nibble=chargingStatus。
+    # 网页百分比 = 格数×10（router 校验 0≤level≤10）。7 格 = 70%（用户指定 67%，
+    # 但 10 格制只能出整十，取最接近的 70%）。
+    p[6] = 0x07
+    # 版本槽实测权威映射（2026-11-29 网页版空间站 vendor-gpa6-core Un() 解析器核对）：
+    #   u16Be 串，步进 2：主控(10,11) 接收器(12,13) SI(14,15) 扳机(16,17)
+    #   屏幕(18,19) ADC(20,21) Sstar(22,23)。旧笔记"步进4"是误判。
+    # X-Haptics 固件门槛（router Hl()）：主控≥9.0.5.0、Sstar≥1.0.5.6、
+    #   接收器≥0.4.9.8（仅 connectionMode=1 时）——接收器槽留 0 就是
+    #   "需要升级固件后进 X-Haptics" 弹窗的根因。
     p[10], p[11] = 0x90, 0x76   # 主控 9.0.7.6（官方最新，消更新提示）
+    p[12], p[13] = 0x05, 0x09   # 接收器 0.5.0.9（门槛 ≥0.4.9.8）
     p[14], p[15] = 0x01, 0x11   # SI 0.1.1.1
     p[18], p[19] = 0x01, 0x00   # 屏幕 0.1.0.0
-    p[22], p[23] = 0x10, 0x63   # RF 1.0.6.3
+    p[22], p[23] = 0x10, 0x63   # Sstar 1.0.6.3（门槛 ≥1.0.5.6；旧笔记误标为 RF）
     p[24] = 0xFF
     return apex_frame(0x01, bytes(p))
 
@@ -185,6 +194,25 @@ def versions_payload():
             + bytes([0x01, 0x00])   # 屏幕 0.1.0.0
             + bytes([0x10, 0x63])   # RF 1.0.6.3
             + bytes([0x05, 0x09]))  # 接收器 0.5.0.9  (=26B 恰好满帧)
+
+
+def cfgver_frame():
+    """0x07 GetConfigVersions ACK（网页版空间站 2026-11 新增的验机命令）。
+    网页期望（vendor-gpa6-core Sn()）：pkgCount=1、pkgIndex=0、payload≥6B =
+    [u16le globalConfigVer][u16le mappingVer][u16le ledVer]。
+    旧实现是整帧回显 → 网页判 legacy_config_protocol → unsupported →
+    误弹"黑武士5 主控 4.0"弹窗（弹窗文案写死，与实际设备无关）。
+    三个版本号真机值未知，先给 1/1/1；只做过格式校验，值不参与判定。"""
+    f = bytearray(32)
+    f[0], f[1], f[2] = 0x5A, 0xA5, 0x07
+    f[3] = 1    # pkgCount（网页硬校验 ===1；0 会被当 error 帧）
+    f[4] = 0    # pkgIndex（网页硬校验 ===0）
+    f[5:11] = b"\x01\x00\x01\x00\x01\x00"   # globalConfigVer / mappingVer / ledVer
+    ck = 0
+    for i in range(2, 31):
+        ck = (ck + f[i]) & 0xFF
+    f[31] = ck
+    return bytes(f)
 
 
 # ---- 0xA1/A3/A4 配置协议（GPA6-xhaptics-engine-reverse.md 真机实测 golden）----
@@ -1655,8 +1683,8 @@ class Apex6Virtual:
         # FIFO + IN 轮询即时排水 = 队列最多堆 1-2 条，1.5s deadline 足够消化。
         # （旧注释关于 WebHID 双读抢应答的问题由内核广播机制天然规避）
         if cmd == 0x07:
-            _dbg("[out #%d] 0x07 version -> echo back" % self.reports)
-            self.push_in(bytes(data[:32]))
+            _dbg("[out #%d] 0x07 config-versions ACK（网页验机）" % self.reports)
+            self.push_in(cfgver_frame())
         elif cmd == 0x01:
             _dbg("[out #%d] GetInfo -> queue features=0xFF reply" % self.reports)
             self.push_in(getinfo_frame())

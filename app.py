@@ -105,9 +105,20 @@ def _server_cmd():
 
 
 def server_start():
+    # 日志轮转（§40.7 待办）：server stdout 日志超 100MB 就改名 .1.log（只留一代），
+    # 防止再长出 2.5GB 巨型文件。只在启动时做一次，不碰 urb 线程的文件 I/O 红线。
+    _srv_log = os.path.join(BASE, "srv_out.log")
+    try:
+        if os.path.exists(_srv_log) and os.path.getsize(_srv_log) > 100 * 1024 * 1024:
+            _old = _srv_log + ".1"
+            if os.path.exists(_old):
+                os.remove(_old)
+            os.replace(_srv_log, _old)
+    except OSError:
+        pass
     p = subprocess.Popen(_server_cmd(),
                          cwd=BASE,
-                         stdout=open(os.path.join(BASE, "srv_out.log"), "ab"),
+                         stdout=open(_srv_log, "ab"),
                          stderr=subprocess.STDOUT,
                          creationflags=NO_WINDOW)
     _proc_srv["p"] = p
