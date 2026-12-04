@@ -10,7 +10,7 @@ Flydigi APEX 5 / APEX 6 Pro · xHaptics engine · adaptive triggers · rumble ·
 [![License: MIT](https://img.shields.io/badge/license-MIT-2f81f7?style=flat-square)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-2f81f7?style=flat-square)](requirements.txt)
 [![Windows 11 x64](https://img.shields.io/badge/platform-Windows%2011%20x64-2f81f7?style=flat-square)](#兼容与实测)
-[![188 offline tests](https://img.shields.io/badge/tests-252%20offline-3fb950?style=flat-square)](#测试)
+[![252 offline tests](https://img.shields.io/badge/tests-252%20offline-3fb950?style=flat-square)](#测试)
 [![USB/IP bridge](https://img.shields.io/badge/bridge-USB%2FIP-8957e5?style=flat-square)](#架构)
 
 > 把一个「只认自家手柄」的音频力反馈引擎，接到**任意 Xbox XInput 协议手柄**的马达和扳机上——八爪鱼5、DualSense、Xbox 及任何被 Windows 识别为 XInput 的手柄。
@@ -67,7 +67,7 @@ local device accepts.
 [`gamepad-haptic-trigger-vibration-research`](https://github.com/senxppp/gamepad-haptic-trigger-vibration-research).
 252 offline regression tests (3 more run with local reference baselines and are skipped in the repo); live-validated on one controller over USB.
 
-**Compatibility** — Flydigi Apex 5 (k5) over USB, engine 5.0.2.8, Windows 11 x64. Wireless mode,
+**Compatibility** — Flydigi Apex 5 (k5) over USB, engine 5.0.2.12, Windows 11 x64. Wireless mode,
 other controller models and other engine versions are untested: the `0x57` frame layout and the
 `0x51` trigger-mode semantics move with the engine version, so run `test_vibe_chain.py` after any
 upgrade — its byte-level comparison pinpoints exactly what changed.
@@ -94,7 +94,7 @@ If this saved you time, a star is appreciated; issues are easiest to fix when yo
 - [`cezanne/usbip-win`](https://github.com/cezanne/usbip-win) — the
   `usbip.exe attach -r <host> -b <busid>` client, **not** Microsoft's `usbipd-win`;
   its driver may require test-signing (`bcdedit /set testsigning on`)
-- Vendor engine **5.0.2.8** (pinned to this frame layout)
+- Vendor engine **5.0.2.12** (pinned to this frame layout)
 - Controller on USB (wireless untested); vendor background service stopped, otherwise it
   grabs the device
 - `app.exe` launched as administrator
@@ -140,11 +140,11 @@ you use. Run at your own risk.
 | 维度 | 已验证 | 未验证 |
 |---|---|---|
 | 手柄 | 飞智 八爪鱼 5（k5），USB 有线 | 无线 / 接收器模式；6Pro 等其它型号 |
-| 引擎 | xHaptics Engine **5.0.2.8**（x64） | 其它版本（帧布局可能变） |
+| 引擎 | xHaptics Engine **5.0.2.12**（x64） | 其它版本（帧布局可能变） |
 | 系统 | Windows 11 x64 | Windows 10；缺 WebView2 时退回 Tk 面板 |
 | 音源 | 系统回环：游戏、音乐、任意播放器 | 独占模式 / 虚拟声卡待测 |
 
-为什么锁死 5.0.2.8：`0x57` 实时帧的 8 子帧布局、`0x51` 的扳机模式语义都随版本走。
+为什么锁死 5.0.2.12：`0x57` 实时帧的 8 子帧布局、`0x51` 的扳机模式语义都随版本走。
 换版本先跑 `test_vibe_chain.py`，字节级对照会直接告诉你哪一段变了。
 
 ### 关于飞智（Flydigi）这套生态，实测到的事实
@@ -202,7 +202,7 @@ usbip_apex6.py（本项目）── 虚拟设备 VID_37D7&PID_2502
 
 这个仓库真正值得看的部分，跟"哪家手柄"没关系。任何"上游高频输出 + 下游慢速硬件"的项目都能直接用。
 
-### 1. 相位基准调度，而不是"上次发送时间"
+### 1. 令牌桶节流，而不是"上次发送时间"
 
 写一次硬件要 20 ms，而目标帧率是 12.5 帧/s（间隔 80 ms）。天真的写法是：
 
@@ -213,7 +213,8 @@ time.sleep(0.08); send()
 问题是 `sleep` 本身有误差、发送本身要 20 ms，**误差会累积**。第一版把"上次发送时刻"记在
 `sleep` 之前，实测跑成了 **22.5 写/s**（设计值的 1.8 倍）——比不节流还糟。
 
-正确做法是维护**计划时刻** `next_send_at += interval`，落后一个完整周期就重置而不追赶：
+**历史背景（v8 及以前的相位基准调度）**：当时维护**计划时刻** `next_send_at += interval`，
+落后一个完整周期就重置而不追赶：
 
 ```python
 # 关键：基准是"应该发的时刻"，不是"实际发完的时刻"
@@ -223,7 +224,22 @@ else:
     next_send_at += interval
 ```
 
-→ `usbip_apex6.py` 的 `_writer()`。实测稳定在 12.5 写/s，DPC 不再堆积。
+这个相位基准版本在 `usbip_apex6.py` 的 `_writer()` 上实测稳定在 12.5 写/s，DPC 不再堆积；
+但固定节拍没有余量：上游瞬时突发或下游变慢，要么丢帧要么积压。
+
+**v8.1 现行做法：令牌桶**。`k5_min_iv` 决定长期平均上限（配置表里的 33 写/s），
+桶里存下的令牌允许有限的短时突发，同时保留硬上限：
+
+```python
+tokens = min(capacity, tokens + elapsed * rate)
+if tokens >= 1.0:
+    tokens -= 1.0
+    send()
+```
+
+**教训**：allow_burst 旁路导致实测 27.6 写/s、峰值 40。绕开令牌桶去抢救突发，
+短期看着更跟手，实际把每次 20 ms 的写操作堆成 DPC 积压——比稳态节流危险得多。
+任何新加的快速路径都必须过桶，不许开旁路。
 
 ### 2. 停帧自愈：1 秒心跳 → 1.2 秒快速重连 → 4 秒整套重载
 
@@ -360,6 +376,9 @@ for t in test_*.py; do python -I "$t"; done
 > `old is None or ...` 这样的恒真断言，缺基准也会打印 PASS，等于把"没验证"
 > 伪装成"验证过"，现已改掉。
 
+> `test_xinput_backend.py` 约 22 条测试需要真实 XInput DLL，且运行时会让手柄真震动，
+> 因此不计入上表的 252 条离线合计；要跑它得接上手柄单独执行。
+
 最后那套是踩坑换来的：渲染器刚把 mode 2 设上，`on_out` 里一条旧的"爆发到时回落"分支
 在下一帧就把它改回 mode 1，现象是日志里只剩一串 `m1 p0,0`、扳机完全不抖。
 接线测试专门防这个。
@@ -376,6 +395,8 @@ for t in test_*.py; do python -I "$t"; done
 ```
 usbip_apex6.py       USB/IP 虚拟设备 + 0x57 解析 + 写入节流（核心）
 k5_writer.py         HID 写进程（独立 GIL 隔离，单点崩溃不影响服务端）
+engine_xinput.py     XInput 引擎侧帧适配（v8.0 新增）
+xinput_bridge.py     XInput 输出桥接（v8.0 新增）
 frame_guard_core.py  停帧状态机（纯逻辑，可单测）
 auto_keepalive.py    停帧自愈守护
 quick_cycle.py       设备快速重连（独立进程，由守护/排障调用）
@@ -385,12 +406,14 @@ trig_force.py        包络 → 扳机阻尼力度
 trig_rattle.py       包络 → 扳机抖动（头/身/锁/释放）
 app.py               GUI + 编排（打包入口）
 panel_web.py         控制台界面（WebView2 + HTML/CSS/JS）
+engine_wave.py       引擎诊断波形订阅（v8.1 新增）
 ui/                  界面资源：index.html / style.css / app.js
 reload_chain.py      一键重载（约 3 分钟）
 stop_chain.py        一键干净停止
 watchdog.py          引擎进程守护
 tcp_proxy2.py        端口转接
 docs/                设计文档
+tools/               开发与排障工具集
 test_drift.py        引用完整性自检（被 spawn 的脚本必须真存在）
 fakegame/            假游戏桩（让引擎认为有游戏在跑）
 ```
