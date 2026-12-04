@@ -2,7 +2,8 @@
 ; 四个读取方共用这一份：app.py / reload_chain.py / stop_chain.py / watchdog.py
 
 [paths]
-; usbip.exe —— 用来把虚拟手柄挂到本机。装 usbipd-win 或自行编译均可
+; usbip.exe —— 把虚拟手柄挂到本机。用 cezanne/usbip-win 的 usbip.exe；
+; 不要用 Microsoft usbipd-win，客户端不兼容（服务端只认前者的 attach 协议）
 usbip = C:\path\to\usbip.exe
 
 ; 飞智引擎（提供游戏音频 → 震动信号的解析）

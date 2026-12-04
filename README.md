@@ -22,7 +22,8 @@ Flydigi APEX 5 / APEX 6 Pro · xHaptics engine · adaptive triggers · rumble ·
 **中文** · [English](#english)
 
 预编译包（Windows x64）在 [Releases](https://github.com/senxppp/flydigi-xhaptics-bridge/releases)；
-`app.ini` 里的路径出厂留空，首次运行前要先填 `usbip` / `engine` / `engine_dir`。
+`app.ini` 里的路径出厂留空，首次运行前要先填 `usbip` / `engine` / `engine_dir`
+（其余键见下方配置表）。
 
 ## English
 
@@ -330,7 +331,7 @@ m1 p0,0  ← 释放
 
 两份，都是热加载（改完约 1 秒生效，不用重启）：
 
-- `app.ini` — 本机路径（`usbip` / `engine` / `python` / `fakegame`）
+- `app.ini` — 本机路径（`usbip` / `engine` / `engine_dir` / `python` / `fakegame`）
 - `motor_config.json` — 手感参数
 
 常用旋钮：
@@ -404,13 +405,16 @@ hotplug_core.py      热插拔判定（纯逻辑）
 hotplug_reload.py    热插拔守护进程
 trig_force.py        包络 → 扳机阻尼力度
 trig_rattle.py       包络 → 扳机抖动（头/身/锁/释放）
+trig_lab.py          k5 扳机手感标定台（线下工具，不参与主链路）
 app.py               GUI + 编排（打包入口）
 panel_web.py         控制台界面（WebView2 + HTML/CSS/JS）
+motor_panel.py       旧版 k5 马达控制台（Tk，参数面板 / 一键重载）
 engine_wave.py       引擎诊断波形订阅（v8.1 新增）
 ui/                  界面资源：index.html / style.css / app.js
 reload_chain.py      一键重载（约 3 分钟）
 stop_chain.py        一键干净停止
 watchdog.py          引擎进程守护
+make_shortcut.py     生成 Windows 快捷方式（.lnk，纯 C API、不依赖 COM）
 tcp_proxy2.py        端口转接
 docs/                设计文档
 tools/               开发与排障工具集

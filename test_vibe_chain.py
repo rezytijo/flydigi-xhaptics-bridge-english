@@ -9,7 +9,8 @@
   5. DPC 节流相位 —— 修复版投喂率回到 12.5/s，旧版实测约 22/s（对照实证）
   6. 慢写保护 / 分类累计计数 / 三种不震判层函数
 
-对照基准两份，随源码包一起交付（也兼容本机 backup 路径），用途不同：
+对照基准两份不入库（源码包由 git archive 生成，基准不在其中），只在开发目录的
+backup 路径运行；仓库中的这 3 条用例因此标为 SKIP 并打印原因，不计入 PASS。用途不同：
   * ref_apex6/regression/usbip_apex6-old.py  —— 最初版本，「永久不震」bug 与帧字节零回归
   * ref_apex6/regression/usbip_apex6-prev.py —— 上一轮交付版本，节流相位回归实证
 两份都请勿删除。
