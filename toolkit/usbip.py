@@ -37,9 +37,13 @@ def win2_registration():
                     except OSError:
                         return ""
                 loc = val("InstallLocation").rstrip("\\")
+                client = os.path.join(loc, "usbip.exe") if loc else ""
                 return {"version": val("DisplayVersion").split(" ")[0], "location": loc,
                         "uninstall": val("UninstallString"), "name": val("DisplayName"),
-                        "client": os.path.join(loc, "usbip.exe") if loc else ""}
+                        "client": client,
+                        # False when the install folder was deleted but the uninstall key
+                        # (and usually the driver) survived: a broken install to repair.
+                        "client_present": bool(client) and os.path.isfile(client)}
         except OSError:
             continue
     return None

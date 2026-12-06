@@ -161,8 +161,12 @@ class InstallJob(jobs.Job):
             raise RuntimeError("Legacy USB/IP driver is still installed (%s). Remove it from the Uninstall page "
                                "and restart Windows first." % ", ".join(p["original"] for p in legacy))
         reg = usbip.win2_registration()
-        need_usbip = self.wants("usbip") and not reg
-        if reg and not reg["version"].startswith(usbip.WIN2_VERSION):
+        broken = bool(reg) and not reg.get("client_present") and             not usbip.Client(usbip.default_client_path(config.read_ini().get("usbip", ""))).available
+        need_usbip = self.wants("usbip") and (not reg or broken)
+        if broken:
+            self.say("USB/IP Win2 is registered but its files are missing (%s); it will be reinstalled to repair it."
+                     % (reg["location"] or "unknown folder"))
+        elif reg and not reg["version"].startswith(usbip.WIN2_VERSION):
             self.say("USB/IP Win2 %s is installed (shared component); it will not be replaced." % reg["version"])
         self.set_fraction(0.6)
         exe = engine.resolve_exe(config.read_ini().get("engine", ""))
@@ -173,7 +177,8 @@ class InstallJob(jobs.Job):
         need_engine = self.wants("engine") and not ev
         self.plan = {"usbip": need_usbip, "engine": need_engine}
         parts = []
-        parts.append("USB/IP Win2: %s" % ("will install" if need_usbip else "already installed"))
+        parts.append("USB/IP Win2: %s" % ("will repair" if broken and need_usbip else
+                                          "will install" if need_usbip else "already installed"))
         parts.append("Flydigi Engine: %s" % ("will install" if need_engine else "already installed"))
         self.finish("detect", detail="; ".join(parts))
 
@@ -236,6 +241,8 @@ class InstallJob(jobs.Job):
             reg = usbip.win2_registration()
             if not reg:
                 raise RuntimeError("USB/IP Win2 was not registered after installation. Restart Windows and run Fix again.")
+            if not reg.get("client_present"):
+                raise RuntimeError("USB/IP Win2 installer finished but usbip.exe was not found in %s." % reg["location"])
             save_receipt({"usbip_installed_by_toolkit": True, "usbip_location": reg["location"]})
             if usbip.service_state() != "running":
                 self.reboot_required = True

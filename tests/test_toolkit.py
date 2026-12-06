@@ -354,3 +354,30 @@ def test_cfg_write_falls_back_in_place_when_folder_is_read_only(sandbox, monkeyp
     monkeypatch.setattr(builtins, "open", real_open)
     again, repaired = config.load_cfg()
     assert again["strength"] == 55 and not repaired
+
+
+def _broken_win2(monkeypatch, tmp_path):
+    gone = str(tmp_path / "USBIP-Win2")  # folder deleted, uninstall key survived
+    reg = {"version": "0.9.8.1", "location": gone, "uninstall": "", "name": "USBip 0.9.8.1",
+           "client": os.path.join(gone, "usbip.exe"), "client_present": False}
+    monkeypatch.setattr(usbip, "win2_registration", lambda: reg)
+    monkeypatch.setattr(usbip, "service_state", lambda name=None: "running")
+    return reg
+
+
+def test_requirements_flags_registered_win2_with_missing_files(sandbox, monkeypatch, tmp_path):
+    _broken_win2(monkeypatch, tmp_path)
+    rows, client = requirements.check_win2("")
+    row = next(r for r in rows if r["id"] == "usbip_win2")
+    assert row["status"] == "missing" and row["action"] == "install_usbip"
+    assert "files missing" in row["installed"]
+    assert "usbip_win2" in requirements.fixable(rows)
+
+
+def test_installer_plans_repair_for_broken_win2(sandbox, monkeypatch, tmp_path):
+    _broken_win2(monkeypatch, tmp_path)
+    monkeypatch.setattr(usbip, "legacy_driver_packages", lambda: [])
+    monkeypatch.setattr(installer.engine, "version", lambda exe: "5.0.2.12")
+    job = installer.InstallJob(only=["usbip"])
+    job.step_detect()
+    assert job.plan["usbip"] is True

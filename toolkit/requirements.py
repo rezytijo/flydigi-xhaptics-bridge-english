@@ -74,7 +74,14 @@ def check_win2(ini_usbip):
     reg = usbip.win2_registration()
     client = usbip.Client(usbip.default_client_path(ini_usbip))
     rows = []
-    if reg:
+    if reg and not reg.get("client_present") and not client.available:
+        rows.append(_req("usbip_win2", "USB/IP Win2", usbip.WIN2_VERSION, "%s (files missing)" % reg["version"], "missing",
+                         "USB/IP Win2 is registered in Windows, but its program folder (%s) no longer exists. "
+                         "Fix reinstalls it to repair the installation." % (reg["location"] or "unknown"),
+                         action="install_usbip", shared=True,
+                         tip="The usbip.exe client is gone although the driver may still be loaded. "
+                             "Re-running the official Win2 installer restores it."))
+    elif reg:
         ok_ver = reg["version"].startswith(usbip.WIN2_VERSION)
         rows.append(_req("usbip_win2", "USB/IP Win2", usbip.WIN2_VERSION, reg["version"],
                          "ok" if ok_ver else "mismatch",
