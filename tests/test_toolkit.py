@@ -142,7 +142,8 @@ def test_friendly_errors():
 # ----------------------------------------------------------------- logs
 def test_log_classify():
     assert logs.classify("Traceback (most recent call last):") == "error"
-    assert logs.classify("[usbip] client error: [WinError 10054]") == "error"
+    assert logs.classify("[usbip] client error: [WinError 10061] connection refused") == "error"
+    assert logs.classify("[usbip] client error: [WinError 10054]") == "info"  # client hung up: benign
     assert logs.classify("usbip attach 跳过") == "warning"
     assert logs.classify("[00:51:02] [park-stat] in_park=1") == "debug"
     assert logs.classify("[usbip] listening 127.0.0.1:3241") == "info"
@@ -381,3 +382,37 @@ def test_installer_plans_repair_for_broken_win2(sandbox, monkeypatch, tmp_path):
     job = installer.InstallJob(only=["usbip"])
     job.step_detect()
     assert job.plan["usbip"] is True
+
+
+def test_duplicate_vhci_is_blocking_and_fixable(sandbox, monkeypatch):
+    reg = {"version": "0.9.8.1", "location": r"C:\x", "uninstall": "", "name": "USBip", "client": r"C:\x\usbip.exe",
+           "client_present": True}
+    monkeypatch.setattr(usbip, "win2_registration", lambda: reg)
+    monkeypatch.setattr(usbip, "service_state", lambda name=None: "running")
+    monkeypatch.setattr(usbip, "vhci_nodes", lambda: [r"ROOT\USB\0001", r"ROOT\USB\0002"])
+    rows, _ = requirements.check_win2("")
+    row = next(r for r in rows if r["id"] == "usbip_vhci")
+    assert row["status"] == "mismatch" and "usbip_vhci" in requirements.fixable(rows)
+
+
+def test_remove_duplicate_vhci_keeps_first(monkeypatch):
+    present = [r"ROOT\USB\0001", r"ROOT\USB\0002"]
+    calls = []
+
+    def fake_run(cmd, timeout=0):
+        calls.append(cmd)
+        present.remove(cmd[-1])
+        return 0, "Device removed successfully."
+    monkeypatch.setattr(usbip.winapi, "run_hidden", fake_run)
+    monkeypatch.setattr(usbip, "vhci_nodes", lambda: list(present))
+    removed, errs = usbip.remove_duplicate_vhci(list(present))
+    assert removed == [r"ROOT\USB\0002"] and not errs and present == [r"ROOT\USB\0001"]
+    assert calls == [["pnputil", "/remove-device", r"ROOT\USB\0002"]]
+
+
+def test_vhci_error_is_friendly_and_disconnect_is_not_an_error():
+    e = errors.friendly(RuntimeError("USB/IP attach failed. Client said: error: Multiple instances of VHCI device "
+                                     "interface found."))
+    assert e["title"] == "Duplicate USB/IP host controller" and e["action_id"] == "fix"
+    assert logs.classify("[usbip] client error: [WinError 10054] An existing connection was forcibly closed") == "info"
+    assert logs.classify("[2026-12-07 06:37:49] ERROR bridge start failed") == "error"

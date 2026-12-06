@@ -95,16 +95,27 @@ document.addEventListener('keydown', (e) => {
 const confirmDlg = (title, body, okLabel, kind = 'primary', iconName = 'alert') =>
   dialog({ title, body, iconName, actions: [{ label: t('common.cancel'), value: false }, { label: okLabel, kind, value: true }] });
 
+// Technical details with a one-click copy (title + message + technical text).
+function techBlock(err) {
+  const full = [err.title, err.message, err.action, '', err.technical].filter((x) => x != null).join('\n');
+  return `<details class="tech"><summary>${esc(t('common.tech'))}</summary><pre>${esc(err.technical)}</pre>
+    <div class="tech-actions"><button class="btn sm" data-copy-text="${esc(full)}">${icon('copy')}<span>${esc(t('common.copy_details'))}</span></button></div></details>`;
+}
+async function copyText(text, okMsg) {
+  const r = await call('copy_text', text);
+  if (r && r.ok) toast(okMsg || t('common.copied', null, 'Copied to clipboard'), 'ok', 2500);
+  else toast((r && r.message) || 'Copy failed', 'warn');
+}
 function errorHtml(err, kind = 'bad') {
   if (!err) return '';
   const act = err.action_id ? `<div class="actions"><button class="btn sm" data-err-action="${esc(err.action_id)}">${esc(t('erract.' + err.action_id, null, err.action))}</button></div>` : '';
   return `<div class="alert ${kind}" role="alert">${icon(kind === 'warn' ? 'alert' : 'error')}<div class="a-body"><b>${esc(err.title)}</b>
     <p>${esc(err.message)} ${esc(err.action || '')}</p>${act}
-    ${err.technical ? `<details class="tech"><summary>${esc(t('common.tech'))}</summary><pre>${esc(err.technical)}</pre></details>` : ''}</div></div>`;
+    ${err.technical ? techBlock(err) : ''}</div></div>`;
 }
 function showError(err) {
   dialog({ title: err.title, iconName: 'error', body: `<p>${esc(err.message)}</p><p><b>${esc(err.action || '')}</b></p>` +
-      (err.technical ? `<details class="tech"><summary>${esc(t('common.tech'))}</summary><pre>${esc(err.technical)}</pre></details>` : ''),
+      (err.technical ? techBlock(err) : ''),
     actions: err.action_id ? [{ label: t('common.close'), value: false }, { label: t('erract.' + err.action_id, null, t('common.ok')), kind: 'primary', value: err.action_id }] : undefined,
   }).then((v) => { if (typeof v === 'string') errAction(v); });
 }
@@ -117,6 +128,10 @@ function errAction(id) {
   else if (id === 'reboot') askReboot();
 }
 document.addEventListener('click', (e) => {
+  const cp = e.target.closest('[data-copy-text]');
+  if (cp) { e.preventDefault(); copyText(cp.dataset.copyText); return; }
+  const cf = e.target.closest('[data-copy-from]');
+  if (cf) { const src = $(cf.dataset.copyFrom); copyText(src ? src.innerText : ''); return; }
   const b = e.target.closest('[data-err-action]');
   if (b) errAction(b.dataset.errAction);
   const g = e.target.closest('[data-go]');
@@ -497,22 +512,90 @@ document.addEventListener('click', (e) => {
   $$('#ct-tester-slot button').forEach((x) => x.setAttribute('aria-pressed', String(Number(x.dataset.ts) === testerSlot)));
 });
 
+// Gamepad tester: landscape diagram + axes + button tiles (Gamepad API order).
+const GP_BTNS = [['a', 'A'], ['b', 'B'], ['x', 'X'], ['y', 'Y'], ['lb', 'LB'], ['rb', 'RB'], ['lt', 'LT'], ['rt', 'RT'],
+  ['back', 'Back'], ['start', 'Start'], ['ls', 'LS'], ['rs', 'RS'], ['up', 'Up'], ['down', 'Down'], ['left', 'Left'], ['right', 'Right']];
+const GP_LS = { cx: 190, cy: 165 }, GP_RS = { cx: 390, cy: 228 };
+const gpRate = { last: null, t: 0, n: 0, rate: 0 };
 function buildGamepad() {
-  $('#gp').innerHTML = `<svg viewBox="0 0 420 260">
-    <rect class="btnc" data-b="lb" x="70" y="14" width="80" height="20" rx="8"/><rect class="btnc" data-b="rb" x="270" y="14" width="80" height="20" rx="8"/>
-    <path class="body" d="M110 44h200c40 0 64 24 76 64l20 80c8 36-24 62-52 44l-46-32c-10-7-18-10-30-10H142c-12 0-20 3-30 10l-46 32c-28 18-60-8-52-44l20-80c12-40 36-64 76-64z"/>
-    <circle class="stick-base" cx="128" cy="104" r="28"/><circle class="stick" data-s="ls" cx="128" cy="104" r="15"/>
-    <circle class="stick-base" cx="262" cy="160" r="28"/><circle class="stick" data-s="rs" cx="262" cy="160" r="15"/>
-    <rect class="btnc" data-b="up" x="150" y="140" width="18" height="18" rx="3"/><rect class="btnc" data-b="down" x="150" y="176" width="18" height="18" rx="3"/>
-    <rect class="btnc" data-b="left" x="132" y="158" width="18" height="18" rx="3"/><rect class="btnc" data-b="right" x="168" y="158" width="18" height="18" rx="3"/>
-    <circle class="btnc" data-b="y" cx="300" cy="80" r="12"/><circle class="btnc" data-b="a" cx="300" cy="128" r="12"/>
-    <circle class="btnc" data-b="x" cx="276" cy="104" r="12"/><circle class="btnc" data-b="b" cx="324" cy="104" r="12"/>
-    <text x="296" y="84">Y</text><text x="296" y="132">A</text><text x="272" y="108">X</text><text x="320" y="108">B</text>
-    <rect class="btnc" data-b="back" x="182" y="96" width="20" height="12" rx="6"/><rect class="btnc" data-b="start" x="218" y="96" width="20" height="12" rx="6"/>
+  const face = [['y', 450, 133], ['x', 418, 165], ['b', 482, 165], ['a', 450, 197]];
+  const dpad = [['up', 239, 196, 22, 26], ['down', 239, 242, 22, 26], ['left', 211, 222, 28, 22], ['right', 261, 222, 28, 22]];
+  const svg = `<svg viewBox="0 0 640 390" aria-hidden="true">
+    <g class="trg"><rect class="trg-bg" x="168" y="10" width="76" height="34" rx="9"/><rect class="trg-fill" data-tf="lt" x="168" y="44" width="76" height="0" rx="9"/><text x="206" y="32" text-anchor="middle">LT</text></g>
+    <g class="trg"><rect class="trg-bg" x="396" y="10" width="76" height="34" rx="9"/><rect class="trg-fill" data-tf="rt" x="396" y="44" width="76" height="0" rx="9"/><text x="434" y="32" text-anchor="middle">RT</text></g>
+    <rect class="btnc" data-b="lb" x="150" y="54" width="112" height="22" rx="11"/><text x="206" y="69" text-anchor="middle">LB</text>
+    <rect class="btnc" data-b="rb" x="378" y="54" width="112" height="22" rx="11"/><text x="434" y="69" text-anchor="middle">RB</text>
+    <path class="body" d="M200 88C250 78 390 78 440 88C500 98 540 120 560 170C585 235 610 310 590 345C572 378 530 380 505 350C485 325 465 295 440 285C400 272 240 272 200 285C175 295 155 325 135 350C110 380 68 378 50 345C30 310 55 235 80 170C100 120 140 98 200 88Z"/>
+    <circle class="stick-base" cx="${GP_LS.cx}" cy="${GP_LS.cy}" r="34"/><circle class="stick" data-s="ls" cx="${GP_LS.cx}" cy="${GP_LS.cy}" r="19"/>
+    <circle class="stick-base" cx="${GP_RS.cx}" cy="${GP_RS.cy}" r="34"/><circle class="stick" data-s="rs" cx="${GP_RS.cx}" cy="${GP_RS.cy}" r="19"/>
+    <rect class="dpad-c" x="239" y="222" width="22" height="22"/>
+    ${dpad.map(([k, x, y, w, h]) => `<rect class="btnc" data-b="${k}" x="${x}" y="${y}" width="${w}" height="${h}" rx="4"/>`).join('')}
+    ${face.map(([k, x, y]) => `<circle class="btnc face" data-b="${k}" cx="${x}" cy="${y}" r="16"/><text class="fl" x="${x}" y="${y + 5}" text-anchor="middle">${k.toUpperCase()}</text>`).join('')}
+    <rect class="btnc" data-b="back" x="278" y="158" width="28" height="15" rx="7.5"/><text x="292" y="190" text-anchor="middle" class="sm">BACK</text>
+    <rect class="btnc" data-b="start" x="334" y="158" width="28" height="15" rx="7.5"/><text x="348" y="190" text-anchor="middle" class="sm">START</text>
   </svg>`;
-  $('#gp-side').innerHTML = ['lt', 'rt'].map((k) => `<div><div class="small muted">${k.toUpperCase()} <b data-g="${k}">0</b></div><div class="bar" style="height:10px"><i data-gb="${k}"></i></div></div>`).join('') +
-    `<div class="small muted">${esc(t('ctrl.left_stick'))}: <b data-g="ls">0, 0</b></div><div class="small muted">${esc(t('ctrl.right_stick'))}: <b data-g="rs">0, 0</b></div>
-     <div class="small muted">${esc(t('ctrl.buttons'))}: <b data-g="btn">—</b></div><p class="note">${esc(t('ctrl.tester_note'))}</p>`;
+  const plot = (k, label) => `<div class="axis-card"><div class="ax-head"><b>${esc(label)}</b><span class="mono small" data-g="${k}-btn"></span></div>
+    <svg viewBox="0 0 120 120" class="ax-plot"><circle cx="60" cy="60" r="56" class="ax-ring"/><circle cx="60" cy="60" r="8" class="ax-dz"/>
+      <line x1="4" y1="60" x2="116" y2="60" class="ax-cross"/><line x1="60" y1="4" x2="60" y2="116" class="ax-cross"/>
+      <line x1="60" y1="60" x2="60" y2="60" class="ax-vec" data-v="${k}"/><circle cx="60" cy="60" r="6" class="ax-dot" data-d="${k}"/></svg>
+    <div class="ax-vals mono"><span>X <b data-g="${k}x">0.000</b></span><span>Y <b data-g="${k}y">0.000</b></span></div>
+    <div class="ax-raw mono small muted" data-g="${k}raw">0, 0</div></div>`;
+  const trig = (k) => `<div class="trig-row"><span class="mono"><b>${k.toUpperCase()}</b></span><div class="bar"><i data-gb="${k}"></i></div><span class="mono" data-g="${k}">0.000</span><span class="mono small muted" data-g="${k}raw">0</span></div>`;
+  $('#gp-wrap').innerHTML = `
+    <div class="gp-status" id="gp-status" role="status"></div>
+    <div class="gp" role="img" aria-label="${esc(t('ct.tester'))}">${svg}</div>
+    <div class="gp-sec"><h4>${esc(t('ctrl.axes', null, 'Axes'))}</h4>
+      <div class="gp-axes">${plot('ls', t('ctrl.left_stick'))}${plot('rs', t('ctrl.right_stick'))}
+        <div class="axis-card trig-card"><div class="ax-head"><b>${esc(t('ctrl.triggers', null, 'Triggers'))}</b></div>${trig('lt')}${trig('rt')}
+          <p class="note">${esc(t('ctrl.tester_note'))}</p></div></div></div>
+    <div class="gp-sec"><h4>${esc(t('ctrl.buttons'))}</h4>
+      <div class="gp-btns">${GP_BTNS.map(([k, l], i) => `<div class="gb" data-gt="${k}"><span class="gi">B${i}</span><b>${esc(l)}</b><span class="gv mono" data-gv="${k}">0.00</span></div>`).join('')}</div></div>`;
+}
+function renderTester(s) {
+  const wrap = $('#gp-wrap');
+  if (!wrap || !$('.gp svg', wrap)) return;
+  const now = performance.now();
+  if (s.connected && s.packet !== gpRate.last) { gpRate.n++; gpRate.last = s.packet; }
+  if (now - gpRate.t > 1000) { gpRate.rate = gpRate.n; gpRate.n = 0; gpRate.t = now; }
+  wrap.classList.toggle('off', !s.connected);
+  $('#gp-status').innerHTML = s.connected
+    ? `${icon('check')}<span>${esc(t('ctrl.slot', { n: s.slot }))} · ${esc(t('ctrl.connected', null, 'Connected'))} · ${esc(t('ctrl.packet', null, 'Packet'))} #${s.packet} · ${gpRate.rate} ${esc(t('ctrl.rate', null, 'changes/s'))}</span>`
+    : `${icon('alert')}<span>${esc(t('ctrl.no_pad', { n: s.slot }, 'No controller on slot ' + s.slot))}</span>`;
+  const st = s.connected ? s : { buttons: [], lt: 0, rt: 0, lx: 0, ly: 0, rx: 0, ry: 0 };
+  const on = new Set(st.buttons);
+  if (st.lt > 30) on.add('lt');
+  if (st.rt > 30) on.add('rt');
+  $$('[data-b]', wrap).forEach((el) => el.classList.toggle('on', on.has(el.dataset.b)));
+  const n = (v) => Math.max(-1, Math.min(1, v / (v < 0 ? 32768 : 32767)));
+  for (const [k, x, y, c] of [['ls', st.lx, st.ly, GP_LS], ['rs', st.rx, st.ry, GP_RS]]) {
+    const nx = n(x), ny = n(y);
+    const el = $(`[data-s=${k}]`, wrap);
+    el.setAttribute('cx', c.cx + nx * 15); el.setAttribute('cy', c.cy - ny * 15);
+    el.classList.toggle('on', on.has(k));
+    const d = $(`[data-d=${k}]`, wrap), v = $(`[data-v=${k}]`, wrap);
+    d.setAttribute('cx', 60 + nx * 50); d.setAttribute('cy', 60 - ny * 50);
+    v.setAttribute('x2', 60 + nx * 50); v.setAttribute('y2', 60 - ny * 50);
+    d.classList.toggle('on', on.has(k));
+    $(`[data-g=${k}x]`, wrap).textContent = nx.toFixed(3);
+    $(`[data-g=${k}y]`, wrap).textContent = ny.toFixed(3);
+    $(`[data-g=${k}raw]`, wrap).textContent = `${x}, ${y}`;
+    $(`[data-g=${k}-btn]`, wrap).textContent = on.has(k) ? t('ctrl.pressed', null, 'pressed') : '';
+  }
+  for (const k of ['lt', 'rt']) {
+    const v = st[k] / 255;
+    $(`[data-gb=${k}]`, wrap).style.width = (v * 100) + '%';
+    $(`[data-g=${k}]`, wrap).textContent = v.toFixed(3);
+    $(`[data-g=${k}raw]`, wrap).textContent = st[k];
+    const f = $(`[data-tf=${k}]`, wrap);
+    f.setAttribute('height', 34 * v); f.setAttribute('y', 44 - 34 * v);
+  }
+  GP_BTNS.forEach(([k]) => {
+    const val = k === 'lt' || k === 'rt' ? st[k] / 255 : (on.has(k) ? 1 : 0);
+    const tile = $(`[data-gt=${k}]`, wrap);
+    tile.classList.toggle('on', val > 0.12);
+    tile.style.setProperty('--fill', (val * 100) + '%');
+    $(`[data-gv=${k}]`, wrap).textContent = val.toFixed(2);
+  });
 }
 function renderLive(states) {
   for (const s of states) {
@@ -526,24 +609,11 @@ function renderLive(states) {
       box.querySelector('[data-k=rs]').textContent = `${s.rx}, ${s.ry}`;
       box.querySelector('[data-k=btn]').textContent = s.buttons.length ? s.buttons.join(' ').toUpperCase() : '—';
     }
-    if (s.slot !== testerSlot) continue;
-    const g = $('#gp svg');
-    if (!g) continue;
-    const on = new Set(s.connected ? s.buttons : []);
-    $$('[data-b]', g).forEach((el) => el.classList.toggle('on', on.has(el.dataset.b)));
-    const mv = (el, x, y, cx, cy) => { el.setAttribute('cx', cx + (x / 32768) * 13); el.setAttribute('cy', cy - (y / 32768) * 13); };
-    if (s.connected) {
-      mv($('[data-s=ls]', g), s.lx, s.ly, 128, 104); mv($('[data-s=rs]', g), s.rx, s.ry, 262, 160);
-      $('[data-s=ls]', g).classList.toggle('on', on.has('ls')); $('[data-s=rs]', g).classList.toggle('on', on.has('rs'));
-      $('[data-g=lt]').textContent = s.lt; $('[data-g=rt]').textContent = s.rt;
-      $('[data-gb=lt]').style.width = (s.lt / 2.55) + '%'; $('[data-gb=rt]').style.width = (s.rt / 2.55) + '%';
-      $('[data-g=ls]').textContent = `${s.lx}, ${s.ly}`; $('[data-g=rs]').textContent = `${s.rx}, ${s.ry}`;
-      $('[data-g=btn]').textContent = s.buttons.length ? s.buttons.join(' ').toUpperCase() : '—';
-    }
+    if (s.slot === testerSlot) renderTester(s);
   }
 }
 PAGE_ENTER.controllers = () => {
-  if (!$('#gp svg')) buildGamepad();
+  if (!$('#gp-wrap .gp svg')) buildGamepad();
   scanControllers();
   every('live', 50, async () => { const s = await call('controllers_live'); if (Array.isArray(s)) renderLive(s); });
 };
@@ -783,9 +853,20 @@ function renderLogs() {
   const view = $('#lg-view');
   const atBottom = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
   const rows = logEntries.filter((e) => lv.has(e.level) && (!q || e.text.toLowerCase().includes(q) || (e.summary || '').toLowerCase().includes(q))).slice(-1500);
-  view.innerHTML = rows.length ? rows.map((e) => `<div class="log-line ${e.level}"><span class="lv">${esc(t('lg.' + e.level))}</span><span class="lf" title="${esc(e.file)}">${esc(e.file)}</span><span class="lt">${esc(e.text)}${e.summary ? `<span class="ls">→ ${esc(e.summary)}</span>` : ''}</span></div>`).join('')
+  XH.logShown = rows;
+  view.innerHTML = rows.length ? rows.map((e, i) => `<div class="log-line ${e.level}"><span class="lv">${esc(t('lg.' + e.level))}</span><span class="lf" title="${esc(e.file)}">${esc(e.file)}</span><span class="lt">${esc(e.text)}${e.summary ? `<span class="ls">→ ${esc(e.summary)}</span>` : ''}</span><button class="lcopy" data-li="${i}" title="${esc(t('lg.copy_line'))}" aria-label="${esc(t('lg.copy_line'))}">${icon('copy')}</button></div>`).join('')
     : `<div class="empty">${esc(t('lg.empty'))}</div>`;
   if (atBottom) view.scrollTop = view.scrollHeight;
+}
+function logLineText(e) {
+  return `[${String(e.level).toUpperCase()}] ${e.file} | ${e.text}` + (e.summary ? `\n    -> ${e.summary}` : '');
+}
+function shownLogText() {
+  const rows = XH.logShown || [];
+  const q = ($('#lg-search').value || '').trim();
+  const head = `X-Haptic Bridge Toolkit ${(XH.info && XH.info.version) || ''} - logs copied ${new Date().toLocaleString()}\n` +
+    `Levels: ${logLevels().join(', ')}${q ? ` | Search: "${q}"` : ''} | Lines: ${rows.length}\n` + '-'.repeat(60);
+  return { rows, text: head + '\n' + rows.map(logLineText).join('\n') + '\n' };
 }
 async function pollLogs(reset) {
   const r = await call('logs_poll', !!reset);
@@ -1032,6 +1113,17 @@ function bindAll() {
   $('#dg-folder').addEventListener('click', () => call('open_log_folder'));
   $$('#lg-levels button').forEach((b) => b.addEventListener('click', () => { b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')); renderLogs(); }));
   $('#lg-search').addEventListener('input', renderLogs);
+  $('#lg-copy').addEventListener('click', () => { const r = shownLogText(); if (!r.rows.length) return toast(t('lg.empty'), 'warn'); copyText(r.text, t('lg.copied_n', { n: r.rows.length })); });
+  $('#lg-save').addEventListener('click', async () => {
+    const r = shownLogText(); if (!r.rows.length) return toast(t('lg.empty'), 'warn');
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+    const res = await call('save_text', r.text, `x-haptic-logs-${stamp}.txt`);
+    if (res.message !== 'Cancelled') result(res);
+  });
+  $('#lg-view').addEventListener('click', (e) => {
+    const b = e.target.closest('.lcopy'); if (!b) return;
+    const row = (XH.logShown || [])[+b.dataset.li]; if (row) copyText(logLineText(row));
+  });
   $('#lg-clear').addEventListener('click', async () => {
     if (!(await confirmDlg(t('lg.clear_t'), `<p>${esc(t('lg.clear_q'))}</p>`, t('lg.clear'), 'danger', 'trash'))) return;
     if (result(await call('logs_clear'))) pollLogs(true);
@@ -1040,7 +1132,7 @@ function bindAll() {
   $$('#st-theme button').forEach((b) => b.addEventListener('click', async () => { applyTheme(b.dataset.v); await saveSetting({ theme: b.dataset.v }); renderSettings(XH.settings); }));
   $$('#st-lang button').forEach((b) => b.addEventListener('click', async () => {
     await saveSetting({ language: b.dataset.v }); applyLang(b.dataset.v); XH.advBuilt = false; renderSettings(XH.settings);
-    if ($('#gp svg')) $('#gp').innerHTML = '';
+    if ($('#gp-wrap')) $('#gp-wrap').innerHTML = '';
     go(XH.page);
   }));
   $('#un-refresh').addEventListener('click', loadUninstall);

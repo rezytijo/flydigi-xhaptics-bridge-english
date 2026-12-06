@@ -54,7 +54,14 @@ def _rotate(path, limit):
         pass
 
 
+# The USB/IP client closing its socket (list/detach/failed attach) is reported by the
+# server as "client error: [WinError 10054]". That is a disconnect, not a fault.
+_BENIGN = re.compile(r"client error: \[WinError 1005[34]\]|ConnectionResetError|ConnectionAbortedError", re.I)
+
+
 def classify(line):
+    if _BENIGN.search(line):
+        return "info"
     if re.search(r"\]\s+ERROR\b", line) or _ERR.search(line):
         return "error"
     if re.search(r"\]\s+WARNING\b", line) or _WARN.search(line):

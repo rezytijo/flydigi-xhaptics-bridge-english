@@ -167,6 +167,7 @@
             <div class="card">
               <div class="card-head"><h3 data-i18n="inst.activity">Activity</h3></div>
               <div class="log-box" id="inst-log" aria-live="polite"></div>
+              <div style="margin-top:8px"><button class="btn sm ghost" data-copy-from="#inst-log"><svg class="i"><use href="#i-copy"/></svg><span data-i18n="common.copy_log">Copy log</span></button></div>
             </div>
           </div>
         </div>
@@ -193,7 +194,7 @@
             <button class="btn" id="br-notworks"><span data-i18n="br.notworks">No vibration</span></button>
           </div>
         </div>
-        <div class="card"><div class="card-head"><h3 data-i18n="br.events">Recent events</h3></div><div class="log-box" id="br-events"></div></div>
+        <div class="card"><div class="card-head"><h3 data-i18n="br.events">Recent events</h3><button class="btn sm ghost" data-copy-from="#br-events"><svg class="i"><use href="#i-copy"/></svg><span data-i18n="common.copy">Copy</span></button></div><div class="log-box" id="br-events"></div></div>
       </section>
 
       <!-- ================= CONTROLLERS ================= -->
@@ -207,10 +208,7 @@
         <div class="card" style="margin-top:14px">
           <div class="card-head"><h3 data-i18n="ct.tester">Input tester</h3>
             <div class="seg" id="ct-tester-slot" role="group" aria-label="Slot"></div></div>
-          <div class="tester">
-            <div class="gp" id="gp" aria-label="Gamepad visualisation" role="img"></div>
-            <div class="trig" id="gp-side"></div>
-          </div>
+          <div class="tester" id="gp-wrap"></div>
         </div>
       </section>
 
@@ -335,6 +333,8 @@
             </div>
             <div style="flex:1;min-width:200px;position:relative"><input type="search" id="lg-search" data-i18n-ph="lg.search" placeholder="Search logs" aria-label="Search logs"></div>
             <label class="small muted" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="lg-live" checked> <span data-i18n="lg.live">Live</span></label>
+            <button class="btn sm primary" id="lg-copy" title="Copy the log lines currently shown (respects level filters and search)"><svg class="i"><use href="#i-copy"/></svg><span data-i18n="lg.copy">Copy Shown Logs</span></button>
+            <button class="btn sm" id="lg-save"><svg class="i"><use href="#i-download"/></svg><span data-i18n="lg.save">Save…</span></button>
             <button class="btn sm danger" id="lg-clear"><svg class="i"><use href="#i-trash"/></svg><span data-i18n="lg.clear">Clear Application Logs</span></button>
           </div>
           <div class="log-view" id="lg-view" role="log" aria-live="off"></div>
@@ -377,7 +377,7 @@
               <p class="note" data-i18n="mon.wave_note">Waveform capture is off by default (it correlated with stream stalls). Enable "engine_wave" in Advanced settings to use it.</p>
             </div>
           </div>
-          <div class="card" style="margin-top:14px"><div class="card-head"><h3 data-i18n="mon.log">Panel log</h3></div><div class="log-box" id="mon-log"></div></div>
+          <div class="card" style="margin-top:14px"><div class="card-head"><h3 data-i18n="mon.log">Panel log</h3><button class="btn sm ghost" data-copy-from="#mon-log"><svg class="i"><use href="#i-copy"/></svg><span data-i18n="common.copy">Copy</span></button></div><div class="log-box" id="mon-log"></div></div>
         </div>
       </section>
 
@@ -423,6 +423,7 @@
             <div class="progress" style="margin-top:8px" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="un-bar"><i></i></div>
             <ol class="steps" id="un-steps" style="margin-top:14px"></ol>
             <div class="log-box" id="un-log" style="margin-top:12px"></div>
+            <div style="margin-top:8px"><button class="btn sm ghost" data-copy-from="#un-log"><svg class="i"><use href="#i-copy"/></svg><span data-i18n="common.copy_log">Copy log</span></button></div>
           </div>
         </div>
       </section>

@@ -497,7 +497,10 @@ class Api:
         import webview
         if not self._window:
             return None
-        if kind == "save":
+        if kind == "save_txt":
+            r = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename=name,
+                                                file_types=("Text (*.txt)", "All files (*.*)"))
+        elif kind == "save":
             r = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename=name,
                                                 file_types=("Configuration (*.json)", "Text (*.txt)", "All files (*.*)"))
         else:
@@ -586,6 +589,31 @@ class Api:
         try:
             diagnostics.save_report(r, p)
             return _ok("Report saved to %s" % p)
+        except Exception as e:
+            return _fail(e)
+
+    # ------------------------------------------------------------ clipboard
+    def copy_text(self, text):
+        """Copy arbitrary UI text (log lines, error details) to the clipboard."""
+        text = str(text or "")
+        if not text.strip():
+            return {"ok": False, "message": "Nothing to copy."}
+        text = text[-2000000:].replace("\r\n", "\n").replace("\n", "\r\n")
+        if winapi.set_clipboard(text):
+            return _ok("Copied to clipboard")
+        return {"ok": False, "message": "Clipboard is busy; try again."}
+
+    def save_text(self, text, name="x-haptic-logs.txt"):
+        text = str(text or "")
+        if not text.strip():
+            return {"ok": False, "message": "Nothing to save."}
+        p = self._dialog("save_txt", name)
+        if not p:
+            return {"ok": False, "message": "Cancelled"}
+        try:
+            with open(p, "w", encoding="utf-8-sig", newline="\r\n") as f:
+                f.write(text)
+            return _ok("Saved to %s" % p)
         except Exception as e:
             return _fail(e)
 

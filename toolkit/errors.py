@@ -8,6 +8,10 @@ import re
 
 RULES = [
     # (regex on the technical text, title, message, action, action_id)
+    (r"multiple instances of vhci",
+     "Duplicate USB/IP host controller",
+     "Windows has two USB/IP virtual host controllers, so the virtual controller cannot be attached.",
+     "Select Fix Problem: the repair removes the extra controller (administrator rights needed).", "fix"),
     (r"usbip.*(winerror 2|filenotfound|not found|cannot find)|(winerror 2|filenotfound).*usbip|usb/ip client not found",
      "USB/IP client missing",
      "USB/IP Client could not be found.",

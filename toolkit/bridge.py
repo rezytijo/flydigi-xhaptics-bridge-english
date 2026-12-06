@@ -156,7 +156,8 @@ class BridgeService(object):
             self.attach_port = ports[0] if ports else None
             self.note("Virtual controller attached%s" % (" on port %d" % self.attach_port if self.attach_port else ""))
         else:
-            self.note("USB/IP attach failed: %s" % out.strip()[:200], "warning")
+            self.last_attach_error = out.strip()[:300]
+            self.note("USB/IP attach failed: %s" % self.last_attach_error, "warning")
         return ok
 
     def quick_cycle(self):
@@ -203,6 +204,8 @@ class BridgeService(object):
             raise RuntimeError("USB/IP client not found (%s)." % (c.path or "not configured"))
         if c.flavor == "win2" and usbip.service_state() == "missing":
             raise RuntimeError("USB/IP Win2 driver service is missing. Restart Windows or repair USB/IP Win2.")
+        if c.flavor == "win2" and len(usbip.vhci_nodes()) > 1:
+            raise RuntimeError("Multiple instances of VHCI device interface found (%s)." % ", ".join(usbip.vhci_nodes()))
         exe = self.engine_exe()
         if not os.path.isfile(exe):
             raise RuntimeError("Flydigi xHaptics Engine not found (%s)." % exe)
@@ -279,7 +282,9 @@ class BridgeService(object):
                         raise RuntimeError("Expected virtual export missing (usbip list returned %s)." % rc)
                 self._set(STARTING, "Attaching virtual controller")
                 if not self.quick_cycle():
-                    raise RuntimeError("USB/IP attach failed. Attach did not produce a virtual device.")
+                    detail = getattr(self, "last_attach_error", "")
+                    raise RuntimeError("USB/IP attach failed. Attach did not produce a virtual device."
+                                       + (" Client said: %s" % detail if detail else ""))
                 self._set(STARTING, "Starting Flydigi Engine")
                 self.engine_start()
                 self._set(STARTING, "Waiting for engine device discovery")

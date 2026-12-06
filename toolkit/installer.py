@@ -247,11 +247,28 @@ class InstallJob(jobs.Job):
             if usbip.service_state() != "running":
                 self.reboot_required = True
             changed.append("USB/IP Win2 installed")
+        self.set_fraction(0.75)
+        if self.wants("usbip") or self.wants("configure"):
+            self._dedupe_vhci(changed)
         self.set_fraction(0.8)
         self.activity("Writing configuration")
         self._configure()
         changed.append("configuration written")
         self.finish("install", detail=", ".join(changed))
+
+    def _dedupe_vhci(self, changed):
+        nodes = usbip.vhci_nodes()
+        if len(nodes) <= 1:
+            return
+        self.activity("Removing duplicate USB/IP host controller")
+        removed, errors = usbip.remove_duplicate_vhci(nodes)
+        for inst in removed:
+            self.say("Removed duplicate USB/IP host controller %s (kept %s)" % (inst, nodes[0]))
+        if errors:
+            self.reboot_required = True
+            raise RuntimeError("Could not remove the duplicate USB/IP host controller: %s. Restart Windows and "
+                               "run Fix again." % "; ".join(errors))
+        changed.append("duplicate USB/IP host controller removed")
 
     def _run_installer(self, path, args):
         import subprocess

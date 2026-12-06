@@ -103,6 +103,20 @@ def check_win2(ini_usbip):
                          {"stopped": "Driver installed but not running. Restart Windows to activate it.",
                           "missing": "Driver service is not registered. Repair USB/IP Win2."}.get(st, ""),
                          action="reboot" if st == "stopped" else "install_usbip", shared=True))
+        if st == "running":
+            nodes = usbip.vhci_nodes()
+            if len(nodes) > 1:
+                rows.append(_req("usbip_vhci", "USB/IP virtual host controller", "1", "%d instances" % len(nodes),
+                                 "mismatch",
+                                 "Duplicate USB/IP host controllers (%s). Attach fails with 'Multiple instances of "
+                                 "VHCI device interface found'. Fix removes the extra one." % ", ".join(nodes),
+                                 action="configure", shared=True,
+                                 tip="Usually left behind when USB/IP Win2 is installed again over an existing "
+                                     "installation. The first controller is kept."))
+            elif not nodes:
+                rows.append(_req("usbip_vhci", "USB/IP virtual host controller", "1", "0 instances", "missing",
+                                 "The driver is loaded but its host controller device is missing. Fix reinstalls "
+                                 "USB/IP Win2.", action="install_usbip", shared=True))
     return rows, client
 
 

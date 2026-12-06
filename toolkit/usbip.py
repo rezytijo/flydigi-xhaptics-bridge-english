@@ -49,6 +49,44 @@ def win2_registration():
     return None
 
 
+WIN2_HWID = r"ROOT\USBIP_WIN2\UDE"
+
+
+def _hardware_ids(instance_id):
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            "SYSTEM\\CurrentControlSet\\Enum\\" + instance_id) as k:
+            v = winreg.QueryValueEx(k, "HardwareID")[0]
+            return [str(x).upper() for x in (v if isinstance(v, (list, tuple)) else [v])]
+    except (ImportError, OSError):
+        return []
+
+
+def vhci_nodes():
+    """Present Win2 emulated host controller (VHCI) device nodes, sorted.
+
+    Win2 needs exactly one. Re-running its installer over an existing install can
+    add a second node, and every attach then fails with
+    'Multiple instances of VHCI device interface found.'"""
+    return sorted(i for i in winapi.present_device_ids("ROOT") if WIN2_HWID in _hardware_ids(i))
+
+
+def remove_duplicate_vhci(nodes=None):
+    """Keep the first VHCI node and remove the rest (needs admin).
+    Returns (removed, errors) lists of instance ids / messages."""
+    nodes = vhci_nodes() if nodes is None else nodes
+    removed, errors = [], []
+    for inst in nodes[1:]:
+        rc, out = winapi.run_hidden(["pnputil", "/remove-device", inst], timeout=60)
+        if rc == 0 and inst not in vhci_nodes():
+            removed.append(inst)
+        else:
+            last = ((out or "").strip().splitlines() or ["exit code %s" % rc])[-1]
+            errors.append("%s: %s" % (inst, last))
+    return removed, errors
+
+
 def service_state(name=WIN2_SERVICE):
     """'running' | 'stopped' | 'missing' | 'unknown' for a kernel driver service."""
     try:
