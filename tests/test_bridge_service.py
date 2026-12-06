@@ -100,3 +100,14 @@ def test_preflight_requires_explicit_slot(svc, monkeypatch):
     monkeypatch.setattr(svc, "server_cmd", lambda: [__file__])
     with pytest.raises(RuntimeError, match="Select the physical controller"):
         svc.preflight()
+
+
+def test_cleanup_orphans_kills_only_when_stopped(svc, monkeypatch):
+    killed, detached = [], []
+    monkeypatch.setattr(bridge.winapi, "find_processes",
+                        lambda name=None, path_prefix=None: [(111, name, "x")] if name == "server.exe" else [])
+    monkeypatch.setattr(bridge.winapi, "kill_pid", lambda pid: killed.append(pid) or True)
+    monkeypatch.setattr(svc, "detach", lambda: detached.append(1))
+    assert svc.cleanup_orphans() == 1 and killed == [111] and detached == [1]
+    svc.state = "running"
+    assert svc.cleanup_orphans() == 0 and killed == [111]

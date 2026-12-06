@@ -89,3 +89,19 @@ Type: files; Name: "{app}\.manual-start-verified"
 Type: files; Name: "{app}\app.ini"
 Type: filesandordirs; Name: "{app}\backup"
 Type: dirifempty; Name: "{app}"
+
+[Code]
+// Before files are replaced (upgrade/repair), stop bridge processes that run from the
+// install folder. They can be orphaned when the dashboard was force-closed, and would
+// otherwise trigger the "applications are using files" prompt. Other programs that are
+// also called server.exe are never touched (path filter).
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  RC: Integer;
+  Cmd: String;
+begin
+  Result := '';
+  Cmd := '-NoProfile -NonInteractive -Command "Get-Process server,k5_writer -ErrorAction SilentlyContinue | ' +
+         'Where-Object { $_.Path -like ''' + ExpandConstant('{app}') + '\*'' } | Stop-Process -Force"';
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Cmd, '', SW_HIDE, ewWaitUntilTerminated, RC);
+end;

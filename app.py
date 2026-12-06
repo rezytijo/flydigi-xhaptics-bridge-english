@@ -121,6 +121,10 @@ def main(argv=None):
     _check_ini()
     config.ensure_defaults_file()
     SERVICE = BridgeService(notifier=NOTIFIER, issues=STARTUP_ISSUES)
+    try:
+        SERVICE.cleanup_orphans()
+    except Exception as e:
+        log_error("orphan cleanup failed", e)
     prefs = settings.load()
 
     if args.autostart:

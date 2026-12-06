@@ -129,6 +129,30 @@ class BridgeService(object):
                 pass
             self._srv_log_fh = None
 
+    def cleanup_orphans(self):
+        """Stop bridge processes from this folder that no dashboard owns.
+
+        They are left behind when the dashboard is force-closed (Task Manager,
+        crash) while the bridge runs; they keep port 3241 busy and lock files
+        during upgrades. Only called while the service is stopped."""
+        if self.state != STOPPED or (self.server_proc and self.server_proc.poll() is None):
+            return 0
+        found = []
+        for name in (paths.SERVER_EXE, paths.WRITER_EXE):
+            found += [pid for pid, _, _ in winapi.find_processes(name=name, path_prefix=paths.app_dir())]
+        if not found:
+            return 0
+        self.note("Stopping %d orphaned bridge process(es) left by a previous session" % len(found), "warning")
+        try:
+            self.detach()
+        except Exception:
+            pass
+        left = [pid for pid in found if not winapi.kill_pid(pid)]
+        if left:
+            self.note("Could not stop orphaned bridge process(es) %s; restart the dashboard as administrator"
+                      % ", ".join(map(str, left)), "warning")
+        return len(found) - len(left)
+
     def listener(self):
         lst = winapi.tcp_listeners(usbip.PORT)
         return lst[0] if lst else None
