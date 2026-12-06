@@ -246,6 +246,17 @@ class XInputBackend(object):
             v = 0
         return v
 
+    def _motor_gains(self):
+        """(left, right) multipliers from xi_left_gain / xi_right_gain (0..200 %)."""
+        out = []
+        for key in ("xi_left_gain", "xi_right_gain"):
+            try:
+                v = float(self._cfg_get(key, 100))
+            except Exception:
+                v = 100.0
+            out.append(max(0.0, min(2.0, v / 100.0)))
+        return out[0], out[1]
+
     def _init_renderers(self):
         """扳机渲染器与 K5 完全同款（tf/tr 开关关闭时它们不参与，构造失败无害）。"""
         try:
@@ -284,7 +295,11 @@ class XInputBackend(object):
         if (low, high) == self._dev_level:
             return                     # 电平保持：设备已在该电平，免写（不计数）
         slot = self._slot if self._slot is not None else max(0, self._slot_cfg())
-        vib = XINPUT_VIBRATION(_scale_255_to_65535(low), _scale_255_to_65535(high))
+        # Per-motor intensity (X-Haptic Bridge Toolkit 2.0): xi_left_gain /
+        # xi_right_gain in percent, 100 = unchanged. Applied only at the device
+        # write so dedup/keep-alive/probe semantics stay byte-identical.
+        gl, gr = self._motor_gains()
+        vib = XINPUT_VIBRATION(_scale_255_to_65535(low * gl), _scale_255_to_65535(high * gr))
         t0 = _t.perf_counter()
         try:
             r = _SET_STATE(slot, ctypes.byref(vib))

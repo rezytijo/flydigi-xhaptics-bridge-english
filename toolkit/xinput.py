@@ -1,0 +1,237 @@
+"""XInput controller detection, live state and motor tests.
+
+Identification rules (spec section 9):
+* A brand is never inferred from the slot number.
+* Vendor/product IDs come from the undocumented but long-stable
+  XInputGetCapabilitiesEx (xinput1_4 ordinal 108). When it is unavailable the
+  controller is shown as "XInput controller" and the user confirms manually.
+* The bridge's own virtual controller is VID 37D7 / PID 2502. Without IDs the
+  packet-rate heuristic from xinput_bridge.py is used (virtual ~12700 pkt/s,
+  physical ~820 pkt/s) and the result is flagged as a guess.
+"""
+import ctypes
+import threading
+import time
+
+VIRTUAL_VID, VIRTUAL_PID = 0x37D7, 0x2502
+
+VENDORS = {
+    0x045E: "Microsoft", 0x054C: "Sony", 0x057E: "Nintendo", 0x37D7: "Flydigi",
+    0x2DC8: "8BitDo", 0x0E6F: "PDP", 0x24C6: "PowerA", 0x0F0D: "HORI",
+    0x1532: "Razer", 0x046D: "Logitech", 0x2563: "ShanWan", 0x0079: "DragonRise",
+    0x20D6: "PowerA", 0x3537: "GameSir", 0x413D: "Black Shark",
+}
+
+BUTTONS = [
+    (0x0001, "up"), (0x0002, "down"), (0x0004, "left"), (0x0008, "right"),
+    (0x0010, "start"), (0x0020, "back"), (0x0040, "ls"), (0x0080, "rs"),
+    (0x0100, "lb"), (0x0200, "rb"), (0x1000, "a"), (0x2000, "b"),
+    (0x4000, "x"), (0x8000, "y"),
+]
+
+
+class GAMEPAD(ctypes.Structure):
+    _fields_ = [("wButtons", ctypes.c_ushort), ("bLeftTrigger", ctypes.c_ubyte),
+                ("bRightTrigger", ctypes.c_ubyte), ("sThumbLX", ctypes.c_short),
+                ("sThumbLY", ctypes.c_short), ("sThumbRX", ctypes.c_short),
+                ("sThumbRY", ctypes.c_short)]
+
+
+class STATE(ctypes.Structure):
+    _fields_ = [("dwPacketNumber", ctypes.c_ulong), ("Gamepad", GAMEPAD)]
+
+
+class VIBRATION(ctypes.Structure):
+    _fields_ = [("wLeftMotorSpeed", ctypes.c_ushort), ("wRightMotorSpeed", ctypes.c_ushort)]
+
+
+class CAPABILITIES(ctypes.Structure):
+    _fields_ = [("Type", ctypes.c_ubyte), ("SubType", ctypes.c_ubyte), ("Flags", ctypes.c_ushort),
+                ("Gamepad", GAMEPAD), ("Vibration", VIBRATION)]
+
+
+class CAPABILITIES_EX(ctypes.Structure):
+    _fields_ = [("Capabilities", CAPABILITIES), ("VendorId", ctypes.c_ushort),
+                ("ProductId", ctypes.c_ushort), ("ProductVersion", ctypes.c_ushort),
+                ("unk1", ctypes.c_ushort), ("unk2", ctypes.c_ulong)]
+
+
+SUBTYPES = {1: "Gamepad", 2: "Wheel", 3: "Arcade stick", 4: "Flight stick", 5: "Dance pad",
+            6: "Guitar", 8: "Drum kit", 0x13: "Arcade pad"}
+
+_DLL = None
+_DLL_NAME = ""
+_GET = _SET = _CAPEX = _CAPS = None
+
+
+def _load():
+    global _DLL, _DLL_NAME, _GET, _SET, _CAPEX, _CAPS
+    if _DLL is not None:
+        return _DLL is not False
+    for name in ("xinput1_4", "xinput1_3", "XInput9_1_0"):
+        try:
+            dll = ctypes.WinDLL(name)
+        except (OSError, AttributeError):
+            continue
+        _DLL, _DLL_NAME = dll, name
+        _GET = dll.XInputGetState
+        _GET.argtypes = [ctypes.c_uint, ctypes.POINTER(STATE)]
+        _GET.restype = ctypes.c_uint
+        _SET = dll.XInputSetState
+        _SET.argtypes = [ctypes.c_uint, ctypes.POINTER(VIBRATION)]
+        _SET.restype = ctypes.c_uint
+        try:
+            _CAPS = dll.XInputGetCapabilities
+            _CAPS.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(CAPABILITIES)]
+            _CAPS.restype = ctypes.c_uint
+        except AttributeError:
+            _CAPS = None
+        if name == "xinput1_4":
+            try:
+                f = dll[108]
+                f.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(CAPABILITIES_EX)]
+                f.restype = ctypes.c_uint
+                _CAPEX = f
+            except (AttributeError, OSError):
+                _CAPEX = None
+        return True
+    _DLL = False
+    return False
+
+
+def available():
+    return _load()
+
+
+def dll_name():
+    _load()
+    return _DLL_NAME
+
+
+def read(slot):
+    """STATE or None if the slot is empty."""
+    if not _load():
+        return None
+    s = STATE()
+    return s if _GET(slot, ctypes.byref(s)) == 0 else None
+
+
+def state_dict(slot):
+    s = read(slot)
+    if s is None:
+        return {"slot": slot, "connected": False}
+    g = s.Gamepad
+    return {
+        "slot": slot, "connected": True, "packet": int(s.dwPacketNumber),
+        "buttons": [n for bit, n in BUTTONS if g.wButtons & bit],
+        "lt": g.bLeftTrigger, "rt": g.bRightTrigger,
+        "lx": g.sThumbLX, "ly": g.sThumbLY, "rx": g.sThumbRX, "ry": g.sThumbRY,
+    }
+
+
+def identify(slot):
+    info = {"vid": None, "pid": None, "subtype": "", "ids_reliable": False}
+    if not _load():
+        return info
+    if _CAPEX is not None:
+        c = CAPABILITIES_EX()
+        try:
+            if _CAPEX(1, slot, 0, ctypes.byref(c)) == 0:
+                info.update(vid=c.VendorId, pid=c.ProductId, ids_reliable=bool(c.VendorId),
+                            subtype=SUBTYPES.get(c.Capabilities.SubType, ""))
+                return info
+        except Exception:
+            pass
+    if _CAPS is not None:
+        c = CAPABILITIES()
+        if _CAPS(slot, 1, ctypes.byref(c)) == 0:
+            info["subtype"] = SUBTYPES.get(c.SubType, "")
+    return info
+
+
+def packet_rate(slot, window=0.4):
+    a = read(slot)
+    if a is None:
+        return None
+    t0 = time.perf_counter()
+    time.sleep(window)
+    b = read(slot)
+    if b is None:
+        return None
+    return ((b.dwPacketNumber - a.dwPacketNumber) & 0xFFFFFFFF) / max(0.05, time.perf_counter() - t0)
+
+
+def classify(ident, rate=None):
+    """('virtual'|'physical'|'unknown', reliable_bool)."""
+    if ident.get("ids_reliable"):
+        virt = ident["vid"] == VIRTUAL_VID and ident["pid"] == VIRTUAL_PID
+        return ("virtual" if virt else "physical"), True
+    if rate is not None:
+        if rate > 5000:
+            return "virtual", False
+        if rate > 0:
+            return "physical", False
+    return "unknown", False
+
+
+def name_for(ident, kind):
+    if kind == "virtual" and ident.get("ids_reliable"):
+        return "Virtual bridge device (APEX 6 Pro emulation)"
+    vid = ident.get("vid")
+    if ident.get("ids_reliable") and vid:
+        vendor = VENDORS.get(vid)
+        label = ident.get("subtype") or "controller"
+        return ("%s %s" % (vendor, label.lower())) if vendor else "XInput %s" % label.lower()
+    return "XInput controller"
+
+
+def scan(measure_rate=True, selected=-1):
+    """Full scan of the four XInput slots."""
+    res = []
+    for slot in range(4):
+        st = state_dict(slot)
+        if not st["connected"]:
+            res.append({"slot": slot, "connected": False, "selected": slot == selected})
+            continue
+        ident = identify(slot)
+        rate = packet_rate(slot, 0.25) if measure_rate and not ident.get("ids_reliable") else None
+        kind, reliable = classify(ident, rate)
+        st.update({
+            "selected": slot == selected, "kind": kind, "kind_reliable": reliable,
+            "name": name_for(ident, kind), "subtype": ident.get("subtype") or "",
+            "vid": ("%04X" % ident["vid"]) if ident.get("vid") else "",
+            "pid": ("%04X" % ident["pid"]) if ident.get("pid") else "",
+            "packet_rate": round(rate) if rate is not None else None,
+        })
+        res.append(st)
+    return res
+
+
+def physical_candidates(scan_result):
+    return [c for c in scan_result if c.get("connected") and c.get("kind") == "physical"]
+
+
+_VIB_LOCK = threading.Lock()
+
+
+def vibrate(slot, left=0.25, right=0.25, ms=500):
+    """Blocking motor test, always returns the motors to zero.
+    Returns (ok, message)."""
+    if not _load():
+        return False, "XInput is not available on this system"
+    if read(slot) is None:
+        return False, "Slot %d is not connected" % slot
+    left = max(0.0, min(1.0, float(left)))
+    right = max(0.0, min(1.0, float(right)))
+    ms = max(50, min(2000, int(ms)))
+    with _VIB_LOCK:
+        v = VIBRATION(int(left * 65535), int(right * 65535))
+        try:
+            rc = _SET(slot, ctypes.byref(v))
+            if rc != 0:
+                return False, "XInputSetState returned %d" % rc
+            time.sleep(ms / 1000.0)
+        finally:
+            z = VIBRATION(0, 0)
+            _SET(slot, ctypes.byref(z))
+    return True, "XInput accepted the vibration command"
