@@ -1,125 +1,72 @@
-# panel_web.py — 控制台界面（WebView2 + HTML/CSS/JS）
+# panel_web.py — X-Haptic Bridge Toolkit dashboard (WebView2 + local HTML/CSS/JS)
 #
-# 为什么不用 Tk：Tk 的控件是系统原生绘制，做不出 180ms 缓动、数字补间、折线动画
-# 这类手感；换 WebView2 之后界面就是普通网页，视觉完全可控。
+# Division of labour: this file moves state and commands between the page and
+# the backend (toolkit/*). It never talks to devices directly; device work goes
+# through BridgeService, exactly like the original recycler/reloader callbacks.
 #
-# 分工：这个文件只做「状态搬运 + 参数写入 + 命令投递」，不碰设备。
-# 设备操作一律走 app.py 注入的回调（recycler / reloader），与旧面板一致。
+# Polling budget: the page asks for a cheap cached snapshot about once per
+# second. Expensive work (requirement scans, diagnostics, controller scans,
+# installs) runs in background threads and is fetched as results.
 import collections
 import json
 import os
-import subprocess
 import sys
 import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import engine_wave
+import engine_wave  # noqa: E402
 
-if getattr(sys, "frozen", False):
-    BASE = os.path.dirname(sys.executable)
-else:
-    BASE = os.path.dirname(os.path.abspath(__file__))
+from toolkit import (APP_NAME, APP_SUBTITLE, VERSION, autostart, config, diagnostics, errors,  # noqa: E402
+                     installer, logs, paths, requirements, settings, uninstall, winapi, xinput)
 
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-CFG_PATH = os.path.join(BASE, "motor_config.json")
+BASE = paths.app_dir()
+CFG_PATH = config.cfg_path()
 STATS = os.path.join(BASE, "stats.log")
 PROBE = os.path.join(BASE, "k5_probe.log")
-MUTE = os.path.join(BASE, "mute.flag")   # 服务端每秒看一次，存在=静音
-CMD = os.path.join(BASE, "cmd.txt")      # 服务端每 0.5 秒看一次，取走即删
+MUTE = os.path.join(BASE, "mute.flag")   # server checks once per second: present = muted
+CMD = os.path.join(BASE, "cmd.txt")      # server checks every 0.5 s: consumed then deleted
+WINDOW_TITLE = "X-Haptic Bridge Toolkit"
+ALLOWED_URLS = (
+    "https://github.com/vadimgrn/usbip-win2",
+    "https://space_station.flydigi.com/",
+    "https://developer.microsoft.com/microsoft-edge/webview2/",
+    "https://github.com/rezytijo/flydigi-xhaptics-bridge-english",
+)
 
 
-_CFG_WLOCK = threading.Lock()      # 面板内所有配置写串行化
+def _ok(message="", **kw):
+    d = {"ok": True, "message": message}
+    d.update(kw)
+    return d
 
 
-def _write_cfg_atomic(cfg):
-    """配置文件原子写。
-
-    ⚠ 2026-11-22 两次事故教训：
-      ① 两个进程并发 json.dump → 双尾 "}}"（JSONDecodeError: Extra data）→
-         面板读失败静默回退 → 预算显示 12.5；
-      ② 共享同一个 .tmp 路径的"原子写"仍会坏：两次快速写（用户连点主题切换）
-         在 tmp 上交错，replace 时把上一份文档的尾巴带进正式文件（同款双尾）。
-    所以：tmp 必须唯一（pid+时钟），面板内写全部串行化，读失败走自愈。
-    """
-    import os as _os
-    tmp = "%s.tmp.%d.%d" % (CFG_PATH, _os.getpid(), int(time.time() * 1000))
-    with _CFG_WLOCK:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=1)
-        for _i in range(6):                   # 读句柄占用瞬间会让 replace 拒绝，短重试
-            try:
-                _os.replace(tmp, CFG_PATH)
-                break
-            except PermissionError:
-                _t.sleep(0.02)
+def _fail(err, context=""):
+    f = errors.friendly(err, context)
+    return {"ok": False, "message": f["message"], "error": f}
 
 
-def _load_cfg_salvage():
-    """读配置 + 损坏自愈：解析失败就渐进剥尾抢救，成功则顺手把好版本写回。
-
-    返回 (cfg 或 None, 是否修复过)。
-    """
-    try:
-        raw = open(CFG_PATH, "r", encoding="utf-8").read()
-    except Exception:
-        return None, False
-    try:
-        return json.loads(raw), False
-    except Exception:
-        pass
-    for trim in range(1, 6):                      # 渐进剥尾（双尾/半写都救得回）
-        try:
-            cfg = json.loads(raw[:len(raw) - trim])
-        except Exception:
-            continue
-        try:
-            _write_cfg_atomic(cfg)                # 自愈：好版本立刻写回
-        except Exception:
-            pass
-        return cfg, True
-    return None, False
-
-
-def _budget_per_s():
-    """写入预算分母 = 1/k5_min_iv。
-    界面曾经写死 12.5：只要把 min_iv 调小（用户为了降延迟一定会调），读数就会
-    "长期超预算"，看着像链路故障，其实只是预算变宽了（2026-11-21 被这个误导过）。
-    """
-    try:
-        cfg, _ = _load_cfg_salvage()
-        iv = float((cfg or {}).get("k5_min_iv", 0.08) or 0.08)
-    except Exception:
-        iv = 0.08
-    return round(1.0 / max(0.02, iv), 1)
-
-
-# ---- 引擎侧健康/报错（§28-B3 的诊断 API 进面板，2026-11-22 用户提案）----
-# 引擎自己的报错（lastFailure/output.lastError/writeFailures）以前只能开
-# 飞智的诊断页肉眼看，现在直接搬进我们的界面。token 流与
-# tools/engine_diag_snapshot.py 相同：页面 meta ui-token → /api/engine/version
-# 换 accessToken → Bearer /api/diagnostics/runtime-inspection。
-# 缓存 15s：前端 ~4 次/秒轮询 state()，不能每次都打引擎的三个 HTTP 接口。
-import re as _re
-import urllib.request as _ureq
+# ---------------------------------------------------------------------------
+# Engine diagnostics API (Flydigi's own runtime inspection, 15 s cache)
+# ---------------------------------------------------------------------------
+import re as _re  # noqa: E402
+import urllib.request as _ureq  # noqa: E402
 
 _ORIGIN = "http://127.0.0.1:18757"
-_ENG = {"d": None, "t": 0.0, "prev_frames": None, "prev_t": None,
-        "fps": "—", "wf": None, "lock": threading.Lock()}
+_ENG = {"d": None, "t": 0.0, "prev_frames": None, "prev_t": None, "fps": "—", "wf": None, "lock": threading.Lock()}
 
 
 def _engine_fetch():
     html = _ureq.urlopen(_ureq.Request(_ORIGIN + "/diagnostics/"), timeout=8).read().decode("utf-8", "replace")
     m = _re.search(r'name="gpa6-ui-token" content="([^"]+)"', html)
     if not m:
-        raise RuntimeError("页面无 ui-token")
+        raise RuntimeError("no ui-token on page")
     req = _ureq.Request(_ORIGIN + "/api/engine/version", headers={
         "X-Engine-UI-Token": m.group(1), "X-Engine-UI-Path": "/diagnostics/"})
     at = json.loads(_ureq.urlopen(req, timeout=8).read()).get("accessToken")
     if not at:
-        raise RuntimeError("version 无 accessToken")
-    req = _ureq.Request(_ORIGIN + "/api/diagnostics/runtime-inspection",
-                        headers={"Authorization": "Bearer " + at})
+        raise RuntimeError("no accessToken")
+    req = _ureq.Request(_ORIGIN + "/api/diagnostics/runtime-inspection", headers={"Authorization": "Bearer " + at})
     return json.loads(_ureq.urlopen(req, timeout=8).read())
 
 
@@ -138,7 +85,7 @@ def _engine_cached():
                 _ENG["wf"] = hid.get("writeFailures")
                 _ENG["d"], _ENG["t"] = d, now
             except Exception:
-                _ENG["d"], _ENG["t"] = None, now   # 引擎没起/重启中：下次再试
+                _ENG["d"], _ENG["t"] = None, now
         d = _ENG["d"]
         if d is None:
             return None
@@ -151,28 +98,12 @@ def _engine_cached():
         err = (out.get("lastError") or "").strip()
         if not err and lf:
             err = json.dumps(lf, ensure_ascii=False)[:120]
-        return {
-            "dev": dev.get("state") or "—",
-            "sess": sess.get("state") or "—",
-            "hid": 1 if hid.get("connected") else 0,
-            "fps": _ENG["fps"],
-            "wf": _ENG["wf"] if _ENG["wf"] is not None else "—",
-            "err": err,
-            "out": "run" if out.get("running") else "stop",
-        }
-
-
-def _ui_dir():
-    if getattr(sys, "frozen", False):
-        for c in (os.path.join(getattr(sys, "_MEIPASS", ""), "ui"),
-                  os.path.join(os.path.dirname(sys.executable), "ui")):
-            if os.path.isdir(c):
-                return c
-    return os.path.join(BASE, "ui")
+        return {"dev": dev.get("state") or "—", "sess": sess.get("state") or "—", "hid": 1 if hid.get("connected") else 0,
+                "fps": _ENG["fps"], "wf": _ENG["wf"] if _ENG["wf"] is not None else "—", "err": err,
+                "out": "run" if out.get("running") else "stop"}
 
 
 def _tail_json(path, max_bytes=4000):
-    """读文件尾部最后一行 JSON（探针/状态都是一行一条）"""
     try:
         with open(path, "rb") as f:
             f.seek(0, 2)
@@ -188,158 +119,572 @@ def _tail_json(path, max_bytes=4000):
     return None
 
 
-def _stats_line():
+def _budget_per_s():
+    cfg, _ = config.load_cfg()
     try:
-        with open(STATS, "rb") as f:
-            f.seek(0, 2)
-            size = f.tell()
-            f.seek(max(0, size - 2000))
-            data = f.read().decode("utf-8", "replace")
-        lines = [x for x in data.splitlines() if x.strip()]
-        return lines[-1] if lines else ""
+        iv = float((cfg or {}).get("k5_min_iv", 0.08) or 0.08)
     except Exception:
-        return ""
+        iv = 0.08
+    return round(1.0 / max(0.02, iv), 1)
 
 
-def _engine_pid():
-    """Toolhelp32 枚举，零子进程（windowed 下不弹黑框）"""
-    try:
-        import ctypes
-        from ctypes import wintypes
+# ---------------------------------------------------------------------------
+# Background task runner: one running instance per name, result cached
+# ---------------------------------------------------------------------------
+class _Tasks(object):
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.running = set()
+        self.results = {}
 
-        class PE32(ctypes.Structure):
-            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
-                        ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
-                        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
-                        ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
-                        ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+    def run(self, name, fn):
+        with self.lock:
+            if name in self.running:
+                return False
+            self.running.add(name)
 
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-        snap = k32.CreateToolhelp32Snapshot(0x2, 0)
-        if not snap or snap == ctypes.c_void_p(-1).value:
-            return ""
-        try:
-            e = PE32()
-            e.dwSize = ctypes.sizeof(PE32)
-            ok = k32.Process32FirstW(snap, ctypes.byref(e))
-            while ok:
-                n = e.szExeFile.lower()
-                if "xhaptics" in n and "engine" in n:
-                    return str(e.th32ProcessID)
-                ok = k32.Process32NextW(snap, ctypes.byref(e))
-            return ""
-        finally:
-            k32.CloseHandle(snap)
-    except Exception:
-        return ""
+        def work():
+            try:
+                res = {"ok": True, "data": fn(), "at": time.time()}
+            except Exception as e:
+                logs.logger().exception("task %s failed", name)
+                res = {"ok": False, "error": errors.friendly(e), "at": time.time()}
+            with self.lock:
+                self.results[name] = res
+                self.running.discard(name)
+        threading.Thread(target=work, name="task-" + name, daemon=True).start()
+        return True
+
+    def get(self, name):
+        with self.lock:
+            r = dict(self.results.get(name) or {})
+            r["busy"] = name in self.running
+        return r
 
 
 class Api:
-    def __init__(self, recycler=None, reloader=None, issues=None):
-        self._recycler = recycler
-        self._reloader = reloader
-        self._log = collections.deque(maxlen=80)
-        # 写入速率采样窗：探针写入是累计计数，任何时候都可能"一步跳好几帧"。
-        # 若直接用「上次调用到现在」的差值，0.5s 轮询撞上 1s 桶，会出现
-        # 0 与 24/s 交替（14:4x 用户看到"蹦到 22"就是这么来的）。
-        # 正确做法：留一秒以上的样本，用两端差值除以真实时间跨度。
+    """Methods callable from JavaScript as window.pywebview.api.<name>()."""
+
+    def __init__(self, service=None, notifier=None, issues=None, args=None):
+        self._service = service
+        self._notifier = notifier
+        self._args = args
+        self._window = None
+        self._tray = None
+        self._exiting = False
+        self._tasks = _Tasks()
+        self._log = collections.deque(maxlen=120)
         self._wsamples = collections.deque(maxlen=40)
         self._last_frames = None
-        self._last_mode = "常态"
+        self._last_mode = "steady"
+        self._reader = logs.LogReader()
+        self._log_entries = collections.deque(maxlen=3000)
+        self._install = None
+        self._uninstall = None
+        self._ctrl_last = {}
         for m in (issues or []):
             self.plog(m)
 
-    # ---- 日志 ----
+    # ------------------------------------------------------------- basics
     def plog(self, msg):
         self._log.append("[%s] %s" % (time.strftime("%H:%M:%S"), msg))
 
-    def _reset_log(self):
-        pass
+    def app_info(self):
+        prefs = settings.load()
+        return {
+            "name": APP_NAME, "subtitle": APP_SUBTITLE, "version": VERSION, "admin": winapi.is_admin(),
+            "frozen": paths.frozen(), "installed": paths.is_installed_copy(), "app_dir": paths.app_dir(),
+            "settings": prefs, "page": (self._args.page if self._args else "") or "",
+            "issues": list(self._log),
+        }
 
-    # ---- 配置 ----
-    def cfg(self):
+    def settings_get(self):
+        return settings.load()
+
+    def settings_set(self, patch):
         try:
-            with open(CFG_PATH, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            self.plog("读取 motor_config.json 失败")
-            return {}
+            saved = settings.update(patch or {})
+            if "theme" in (patch or {}):
+                _dark_titlebar(WINDOW_TITLE, timeout=1.0, dark=saved.get("theme") == "dark")
+            return _ok("Settings saved", settings=saved)
+        except Exception as e:
+            return _fail(e)
 
-    # 白名单 = (下限, 上限, 是否浮点)。范围写在这里，前端滑杆只是视图；
-    # 越界一律夹紧而不是拒绝——拖动滑杆时夹紧的体验比弹错误好。
+    def open_url(self, url):
+        if not any(str(url).startswith(u) for u in ALLOWED_URLS):
+            return {"ok": False, "message": "Blocked link"}
+        winapi.open_path(url)
+        return _ok()
+
+    # ------------------------------------------------------------- window
+    def window_hide(self):
+        if self._window:
+            self._window.hide()
+        return _ok()
+
+    def window_minimize(self):
+        if self._window:
+            self._window.minimize()
+        return _ok()
+
+    def app_exit(self):
+        """Exit completely: stop the bridge, remove the tray icon, close."""
+        self._exiting = True
+        threading.Thread(target=self._do_exit, daemon=True).start()
+        return _ok("Exiting…")
+
+    def _do_exit(self):
+        try:
+            if self._service:
+                self._service.stop(wait=True, quiet=True)
+        finally:
+            if self._tray:
+                self._tray.stop()
+            if self._window:
+                self._window.destroy()
+
+    def relaunch_admin(self, page="", then=""):
+        """Restart elevated (UAC). The new instance waits for this one to exit."""
+        if winapi.is_admin():
+            return _ok("Already running as administrator")
+        cmd = paths.gui_command("--elevated")
+        if page:
+            cmd += ["--page", str(page)]
+        if then == "start":
+            cmd.append("--start")
+        exe, params = cmd[0], " ".join('"%s"' % a if " " in a else a for a in cmd[1:])
+        if not winapi.shell_execute(exe, params, verb="runas", cwd=paths.app_dir()):
+            return {"ok": False, "message": "The administrator request was cancelled."}
+        self.app_exit()
+        return _ok("Restarting as administrator…")
+
+    def reboot_windows(self):
+        rc, out = winapi.run_hidden(["shutdown.exe", "/r", "/t", "15", "/c",
+                                     "X-Haptic Bridge Toolkit: restarting to finish driver installation"], timeout=15)
+        return _ok("Windows restarts in 15 seconds") if rc == 0 else {"ok": False, "message": out.strip()}
+
+    # ------------------------------------------------------------ overview
+    def overview(self):
+        s = self._service.snapshot() if self._service else {"state": "stopped"}
+        req = self._tasks.get("requirements")
+        if not req.get("data") and not req.get("busy"):
+            self.requirements_scan()
+        rdata = req.get("data") or {}
+        cfg = config.load_cfg()[0] or {}
+        slot = cfg.get("xinput_index", -1)
+        try:
+            slot = int(slot)
+        except Exception:
+            slot = -1
+        ctrl = xinput.state_dict(slot) if slot in (0, 1, 2, 3) else {"connected": False}
+        self._watch_controller(slot, ctrl.get("connected"))
+        frames = s.get("frames") or {}
+        engine_on = bool(s.get("engine_pids"))
+        running = s.get("state") == "running"
+        audio = "active" if frames.get("verdict") == "ok" and (frames.get("age_s") or 99) < 30 else \
+            ("idle" if running and frames.get("verdict") == "idle" else ("muted" if os.path.exists(MUTE) else "off"))
+        stages = [
+            {"id": "audio", "status": audio if running else "off"},
+            {"id": "engine", "status": "ok" if engine_on else "off"},
+            {"id": "virtual", "status": "ok" if s.get("virtual_ok") else ("warn" if running else "off")},
+            {"id": "backend", "status": ("ok" if running and (frames.get("age_s") or 99) < 30 else ("warn" if running else "off")),
+             "detail": s.get("backend")},
+            {"id": "controller", "status": "ok" if ctrl.get("connected") else ("warn" if slot in (0, 1, 2, 3) else "off"),
+             "detail": slot},
+        ]
+        if s.get("state") in ("starting", "stopping"):
+            primary = s["state"]
+        elif running:
+            primary = "stop"
+        elif rdata.get("reboot_required"):
+            primary = "reboot"
+        elif rdata and not rdata.get("ready"):
+            primary = "fix"
+        else:
+            primary = "start"
+        return {
+            "bridge": s, "primary": primary, "stages": stages, "muted": os.path.exists(MUTE),
+            "requirements": {"ready": rdata.get("ready"), "blocking": rdata.get("blocking"),
+                             "warnings": rdata.get("warnings"), "busy": req.get("busy"),
+                             "reboot_required": rdata.get("reboot_required"),
+                             "usbip": next((i for i in rdata.get("items", []) if i["id"] == "usbip_win2"), None),
+                             "driver": next((i for i in rdata.get("items", []) if i["id"] == "usbip_driver"), None),
+                             "engine": next((i for i in rdata.get("items", []) if i["id"] == "engine"), None)},
+            "controller": {"slot": slot, "connected": bool(ctrl.get("connected"))},
+            "admin": winapi.is_admin(), "verified": autostart.is_verified(),
+        }
+
+    def _watch_controller(self, slot, connected):
+        if slot not in (0, 1, 2, 3) or not self._notifier:
+            return
+        prev = self._ctrl_last.get(slot)
+        self._ctrl_last[slot] = connected
+        if prev is None or prev == connected:
+            return
+        if connected:
+            self._notifier.notify("controller_connected", "Controller connected", "XInput slot %d is connected." % slot)
+        else:
+            self._notifier.notify("controller_disconnected", "Controller disconnected",
+                                  "XInput slot %d was disconnected." % slot)
+
+    # -------------------------------------------------------- requirements
+    def requirements_scan(self):
+        started = self._tasks.run("requirements", requirements.scan)
+        return _ok("Scanning…" if started else "A scan is already running")
+
+    def requirements_result(self):
+        r = self._tasks.get("requirements")
+        if r.get("data"):
+            r["data"]["fixable"] = requirements.fixable(r["data"]["items"])
+        return r
+
+    # ------------------------------------------------------------- install
+    def install_start(self, only=None):
+        if not winapi.is_admin():
+            return {"ok": False, "message": "Administrator rights are required.", "needs_admin": True}
+        if self._install and self._install.running():
+            return {"ok": False, "message": "Installation is already running."}
+        if self._service and self._service.state in ("running", "starting"):
+            return {"ok": False, "message": "Stop the bridge before installing or repairing components."}
+        self._install = installer.InstallJob(only=only or None)
+        self._install._rescanned = False
+        self._install.start()
+        return _ok("Installation started")
+
+    def install_status(self):
+        if not self._install:
+            return {"state": "idle"}
+        snap = self._install.snapshot()
+        if snap["state"] in ("done", "failed", "cancelled") and not getattr(self._install, "_rescanned", False):
+            self._install._rescanned = True
+            self.requirements_scan()
+            if snap["reboot_required"] and self._notifier:
+                self._notifier.notify("restart_required", "Restart required",
+                                      "Restart Windows to finish installing the USB/IP driver.")
+        return snap
+
+    def install_cancel(self):
+        if not self._install:
+            return {"ok": False, "message": "Nothing to cancel."}
+        ok, msg = self._install.cancel()
+        return {"ok": ok, "message": msg}
+
+    # -------------------------------------------------------------- bridge
+    def bridge_start(self):
+        ok, msg = self._service.start(source="manual")
+        return {"ok": ok, "message": msg}
+
+    def bridge_stop(self):
+        ok, msg = self._service.stop(wait=False)
+        return {"ok": ok, "message": msg}
+
+    def bridge_restart(self):
+        ok, msg = self._service.restart()
+        return {"ok": ok, "message": msg}
+
+    def bridge_status(self):
+        s = self._service.snapshot()
+        s["verified"] = autostart.is_verified()
+        return s
+
+    def confirm_working(self, works):
+        if not works:
+            autostart.clear_verified()
+            return _ok("Validation cleared. Open Diagnostics for troubleshooting.")
+        s = self._service.snapshot(light=True)
+        if s.get("state") != "running" or not s.get("virtual_ok"):
+            return {"ok": False, "message": "Start the bridge and play some audio first."}
+        try:
+            autostart.mark_verified()
+        except Exception as e:
+            return _fail(e)
+        return _ok("Manual validation recorded. Automatic startup can now be enabled.")
+
+    def bridge_reload(self):
+        def run():
+            try:
+                self.plog("Full chain reload started")
+                self._service.reload_inline()
+                self.plog("Full chain reload finished")
+            except Exception as e:
+                self.plog("Reload failed: %r" % (e,))
+        threading.Thread(target=run, daemon=True).start()
+        return _ok("Reload started")
+
+    # ---------------------------------------------------------- controllers
+    def controllers_scan(self):
+        cfg = config.load_cfg()[0] or {}
+        sel = cfg.get("xinput_index", -1)
+        try:
+            sel = int(sel)
+        except Exception:
+            sel = -1
+        return {"available": xinput.available(), "dll": xinput.dll_name(),
+                "controllers": xinput.scan(measure_rate=True, selected=sel), "selected": sel,
+                "backend": str(cfg.get("output_backend", "k5")).lower(),
+                "bridge_running": self._service.state == "running"}
+
+    def controllers_live(self):
+        return [xinput.state_dict(i) for i in range(4)]
+
+    def controller_test(self, slot, which="both"):
+        lvl = {"left": (0.45, 0.0), "right": (0.0, 0.45), "both": (0.45, 0.45)}.get(which, (0.45, 0.45))
+        ok, msg = xinput.vibrate(int(slot), lvl[0], lvl[1], 600)
+        return {"ok": ok, "message": msg + (". Confirm that you felt the vibration." if ok else "")}
+
+    def controller_select(self, slot):
+        try:
+            config.set_slot(int(slot))
+            if config.haptics_view()["backend"] != "xinput":
+                config.set_backend("xinput")
+            autostart.clear_verified()
+        except Exception as e:
+            return _fail(e)
+        running = self._service.state == "running"
+        return _ok("Output controller set to slot %d.%s" % (int(slot), " Restart the bridge to apply." if running else ""),
+                   restart_needed=running)
+
+    # ------------------------------------------------------------- haptics
+    def haptics_get(self):
+        v = config.haptics_view()
+        v["muted"] = os.path.exists(MUTE)
+        v["presets"] = config.PRESETS
+        return v
+
+    def haptics_set(self, key, value):
+        if key not in config.BASIC_SPEC:
+            return {"ok": False, "message": "Unsupported setting"}
+        try:
+            v = config.clamp_basic(key, value)
+            config.set_keys({key: v})
+            return _ok("%s = %s" % (key, v), value=v, view=config.haptics_view())
+        except Exception as e:
+            return _fail(e)
+
+    def haptics_apply(self, values):
+        try:
+            patch = {k: config.clamp_basic(k, v) for k, v in (values or {}).items() if k in config.BASIC_SPEC}
+            config.set_keys(patch)
+            return _ok("Applied (takes effect in about 1 second)", view=config.haptics_view())
+        except Exception as e:
+            return _fail(e)
+
+    def haptics_preset(self, name):
+        try:
+            config.apply_preset(name)
+            return _ok("Preset applied", view=config.haptics_view())
+        except Exception as e:
+            return _fail(e)
+
+    def haptics_reset(self):
+        try:
+            config.reset_to_defaults()
+            return _ok("Defaults restored", view=config.haptics_view())
+        except Exception as e:
+            return _fail(e)
+
+    def set_backend(self, backend):
+        try:
+            config.set_backend(backend)
+            autostart.clear_verified()
+        except Exception as e:
+            return _fail(e)
+        running = self._service.state == "running"
+        return _ok("Output backend set to %s.%s" % (backend, " Restart the bridge to apply." if running else ""),
+                   restart_needed=running)
+
+    def _dialog(self, kind, name=""):
+        import webview
+        if not self._window:
+            return None
+        if kind == "save":
+            r = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename=name,
+                                                file_types=("Configuration (*.json)", "Text (*.txt)", "All files (*.*)"))
+        else:
+            r = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("Configuration (*.json)",))
+        if not r:
+            return None
+        return r if isinstance(r, str) else r[0]
+
+    def haptics_export(self):
+        p = self._dialog("save", "x-haptic-config.json")
+        if not p:
+            return {"ok": False, "message": "Cancelled"}
+        try:
+            config.export_to(p)
+            return _ok("Exported to %s" % p)
+        except Exception as e:
+            return _fail(e)
+
+    def haptics_import(self):
+        p = self._dialog("open")
+        if not p:
+            return {"ok": False, "message": "Cancelled"}
+        try:
+            r = config.import_from(p)
+            msg = "Imported %d setting(s)" % r["accepted"]
+            if r["rejected"]:
+                msg += "; ignored %d unknown or invalid" % len(r["rejected"])
+            return _ok(msg, view=config.haptics_view())
+        except Exception as e:
+            return _fail(e)
+
+    # ----------------------------------------------------------- autostart
+    def autostart_status(self):
+        started = self._tasks.run("autostart", autostart.query)
+        r = self._tasks.get("autostart")
+        r["refreshing"] = started or r.get("busy")
+        return r
+
+    def autostart_enable(self, delay_s=20, secure=False):
+        if not winapi.is_admin():
+            return {"ok": False, "message": "Administrator rights are required.", "needs_admin": True}
+        try:
+            if not paths.is_installed_copy() and autostart.folder_user_writable(paths.app_dir()):
+                if not secure:
+                    return {"ok": False, "needs_secure": True, "folder": paths.app_dir(),
+                            "message": "This portable folder can be modified by standard users. It must be secured "
+                                       "before an elevated startup task may run from it."}
+                autostart.secure_folder(paths.app_dir())
+            autostart.enable(delay_s)
+            self._tasks.run("autostart", autostart.query)
+            return _ok("Automatic startup enabled")
+        except Exception as e:
+            return _fail(e)
+
+    def autostart_disable(self):
+        try:
+            autostart.disable()
+            self._tasks.run("autostart", autostart.query)
+            return _ok("Automatic startup disabled")
+        except Exception as e:
+            return _fail(e)
+
+    # --------------------------------------------------------- diagnostics
+    def diagnostics_run(self):
+        snap = self._service.snapshot(light=True) if self._service else None
+        started = self._tasks.run("diagnostics", lambda: diagnostics.run_full(snap))
+        return _ok("Running diagnostics…" if started else "Diagnostics already running")
+
+    def diagnostics_result(self):
+        return self._tasks.get("diagnostics")
+
+    def diagnostics_copy(self):
+        r = self._tasks.get("diagnostics").get("data")
+        if not r:
+            return {"ok": False, "message": "Run diagnostics first."}
+        return _ok("Copied to clipboard") if winapi.set_clipboard(diagnostics.to_text(r)) else \
+            {"ok": False, "message": "Clipboard is busy; try again."}
+
+    def diagnostics_export(self):
+        r = self._tasks.get("diagnostics").get("data")
+        if not r:
+            return {"ok": False, "message": "Run diagnostics first."}
+        p = self._dialog("save", "x-haptic-diagnostics-%s.txt" % time.strftime("%Y%m%d-%H%M%S"))
+        if not p:
+            return {"ok": False, "message": "Cancelled"}
+        try:
+            diagnostics.save_report(r, p)
+            return _ok("Report saved to %s" % p)
+        except Exception as e:
+            return _fail(e)
+
+    def open_log_folder(self):
+        winapi.open_path(paths.app_dir())
+        return _ok()
+
+    def logs_poll(self, reset=False):
+        lang = settings.load().get("language", "en")
+        if reset:
+            self._reader = logs.LogReader()
+            self._log_entries.clear()
+        new = self._reader.poll(lang)
+        self._log_entries.extend(new)
+        return {"entries": new if not reset else list(self._log_entries), "reset": bool(reset)}
+
+    def logs_clear(self):
+        n = logs.clear_logs()
+        self._reader = logs.LogReader()
+        self._log_entries.clear()
+        return _ok("Cleared %d log file(s)" % n)
+
+    # ----------------------------------------------------------- uninstall
+    def uninstall_components(self):
+        started = self._tasks.run("uninstall_components", uninstall.components)
+        r = self._tasks.get("uninstall_components")
+        r["refreshing"] = started or r.get("busy")
+        return r
+
+    def uninstall_start(self, ids):
+        if not winapi.is_admin():
+            return {"ok": False, "message": "Administrator rights are required.", "needs_admin": True}
+        if self._uninstall and self._uninstall.running():
+            return {"ok": False, "message": "Uninstall is already running."}
+        stop = (lambda: self._service.stop(wait=True, quiet=True)) if self._service else None
+        self._uninstall = uninstall.UninstallJob(ids or [], stop)
+        self._uninstall.start()
+        return _ok("Uninstall started")
+
+    def uninstall_status(self):
+        return self._uninstall.snapshot() if self._uninstall else {"state": "idle"}
+
+    def uninstall_finish(self):
+        """Hand over to the Inno Setup uninstaller (if selected) and exit."""
+        job = self._uninstall
+        if job and job.launch_app_uninstaller:
+            exe = uninstall.app_uninstaller()
+            if exe:
+                winapi.shell_execute(exe, "", cwd=os.path.dirname(exe))
+        self.app_exit()
+        return _ok()
+
+    # ======================================================================
+    # Live monitor + advanced tuning (original panel functionality)
+    # ======================================================================
+    def cfg(self):
+        cfg, _ = config.load_cfg()
+        return cfg or {}
+
     SPEC = {
-        "threshold": (0, 20, True),
-        "strength": (0, 200, False),
-        "boost_x": (0.5, 4.0, True),
-        "boost_add": (0, 200, False),
-        "k5_rotor_gain": (0, 1, False),
-        "k5_floor": (0, 254, False),
-        "k5_gamma": (0.1, 2.0, True),
-        "k5_knee": (50, 254, False),
-        "hold_ms": (0, 400, False),
-        "pcm_gain": (100, 200, False),
-        "k5_min_iv": (0.03, 0.20, True),
-        "k5_hard_iv": (0.02, 0.08, True),
-        "k5_jump_bypass": (0, 255, False),
-        "k5_jump_bypass_merged": (10, 255, False),
-        "k5_transient_k": (0.5, 8.0, True),
-        "k5_transient_floor": (0, 30, False),
-        "k5_ema_alpha": (0.005, 0.5, True),
-        "k5_transient_hold_ms": (0, 400, False),
-        # 2026-11-21：写入需求整形（死区分上升/下降）
-        "k5_dead_attack": (0, 60, False),
-        "k5_dead_release": (0, 80, False),
-        "k5_max_hold_ms": (50, 600, False),
-        "k5_tok_cap": (0.2, 2.0, True),
-        "k5_refresh_ms": (10, 400, False),
-        "tr_enable": (0, 1, False),
-        "tr_p2_max": (60, 255, False),
-        "tr_head_ms": (5, 80, False),
-        "tr_lockout_ms": (20, 250, False),
-        "tr_body_hold_ms": (0, 400, False),
-        "tr_release_ms": (60, 500, False),
-        "tr_p3_min": (20, 120, False),
-        "tr_p3_max": (20, 120, False),
-        "tr_head_floor": (0, 120, False),
-        "tf_enable": (0, 1, False),
-        "tf_max": (20, 255, False),
-        "tf_base": (1, 60, False),
-        "tf_attack_ms": (1, 80, False),
-        "tf_release_ms": (20, 600, False),
-        "trig_burst": (0, 1, False),
-        "trig_threshold": (0, 80, False),
-        "trig_burst_ms": (60, 400, False),
+        "threshold": (0, 20, True), "strength": (0, 200, False), "boost_x": (0.5, 4.0, True),
+        "boost_add": (0, 200, False), "k5_rotor_gain": (0, 1, False), "k5_pcen": (0, 1, False),
+        "k5_floor": (0, 254, False), "k5_gamma": (0.1, 2.0, True), "k5_knee": (50, 254, False),
+        "hold_ms": (0, 400, False), "pcm_gain": (100, 200, False), "k5_min_iv": (0.03, 0.20, True),
+        "k5_hard_iv": (0.02, 0.08, True), "k5_jump_bypass": (0, 255, False),
+        "k5_jump_bypass_merged": (10, 255, False), "k5_transient_k": (0.5, 8.0, True),
+        "k5_transient_floor": (0, 30, False), "k5_ema_alpha": (0.005, 0.5, True),
+        "k5_transient_hold_ms": (0, 400, False), "k5_dead_attack": (0, 60, False),
+        "k5_dead_release": (0, 80, False), "k5_max_hold_ms": (50, 600, False), "k5_tok_cap": (0.2, 2.0, True),
+        "k5_refresh_ms": (10, 400, False), "tr_enable": (0, 1, False), "tr_p2_max": (60, 255, False),
+        "tr_head_ms": (5, 80, False), "tr_lockout_ms": (20, 250, False), "tr_body_hold_ms": (0, 400, False),
+        "tr_release_ms": (60, 500, False), "tr_p3_min": (20, 120, False), "tr_p3_max": (20, 120, False),
+        "tr_head_floor": (0, 120, False), "tf_enable": (0, 1, False), "tf_max": (20, 255, False),
+        "tf_base": (1, 60, False), "tf_attack_ms": (1, 80, False), "tf_release_ms": (20, 600, False),
+        "trig_burst": (0, 1, False), "trig_threshold": (0, 80, False), "trig_burst_ms": (60, 400, False),
+        "xi_left_gain": (0, 200, False), "xi_right_gain": (0, 200, False), "engine_wave": (0, 1, False),
     }
 
     def set_cfg(self, key, value):
-        """只接受白名单内的数值键——避免前端手滑把整份配置写坏"""
+        """Whitelisted numeric keys only; values are clamped, not rejected."""
         if key not in self.SPEC:
-            return {"ok": False, "message": "不支持的参数"}
+            return {"ok": False, "message": "Unsupported parameter"}
         lo, hi, is_float = self.SPEC[key]
         try:
             v = float(value) if is_float else int(round(float(value)))
         except Exception:
-            return {"ok": False, "message": "参数必须是数字"}
+            return {"ok": False, "message": "Value must be a number"}
         v = max(lo, min(hi, v))
         if is_float:
             v = round(v, 3)
         try:
-            cfg, _fixed = _load_cfg_salvage()
-            if cfg is None:
-                return {"ok": False, "message": "配置损坏且无法抢救"}
-            cfg[key] = v
-            _write_cfg_atomic(cfg)
-            self.plog("%s = %s（热加载约 1s）" % (key, v))
-            return {"ok": True, "message": "%s 已改为 %s" % (key, v)}
+            config.set_keys({key: v})
+            self.plog("%s = %s (hot reload ~1 s)" % (key, v))
+            return {"ok": True, "message": "%s set to %s" % (key, v)}
         except Exception as e:
-            self.plog("写配置失败: %r" % (e,))
-            return {"ok": False, "message": "写配置失败"}
+            self.plog("Writing configuration failed: %r" % (e,))
+            return _fail(e)
 
-    # ---- 静音 ----
     def engine_wave(self, channels=None):
-        """引擎侧波形（诊断流 wave.snapshot）：返回引擎最新一帧，整帧重画。
-        channels = 逗号分隔的通道名，只取要画的，省桥的载荷。"""
         try:
             return engine_wave.snapshot(channels=channels)
         except Exception as e:
@@ -350,57 +695,45 @@ class Api:
             if on:
                 with open(MUTE, "w", encoding="utf-8") as f:
                     f.write(str(int(time.time())))
-                self.plog("已暂停震动（马达归零 + 扳机回落）")
-                return {"ok": True, "message": "已暂停，声音照常但不震"}
+                self.plog("Haptics paused (motors zeroed, triggers released)")
+                return _ok("Haptics paused: audio keeps playing without vibration")
             if os.path.exists(MUTE):
                 os.remove(MUTE)
-            self.plog("已恢复震动")
-            return {"ok": True, "message": "已恢复"}
+            self.plog("Haptics resumed")
+            return _ok("Haptics resumed")
         except Exception as e:
-            self.plog("切换静音失败: %r" % (e,))
-            return {"ok": False, "message": "切换失败"}
+            return _fail(e)
 
     def muted(self):
         return os.path.exists(MUTE)
 
-    # ---- 动作 ----
     def action(self, name):
-        if name == "zero":
+        if name in ("zero", "test"):
             try:
                 with open(CMD, "w", encoding="utf-8") as f:
-                    f.write("zero")
-                self.plog("马达归零（当前会话，不摘设备）")
-                return {"ok": True, "message": "马达已归零"}
+                    f.write("zero" if name == "zero" else "buzz")
+                self.plog("Motors zeroed" if name == "zero" else "Test buzz 255 (auto zero after ~2 s)")
+                return _ok("Command sent")
             except Exception as e:
-                return {"ok": False, "message": "投递失败: %r" % (e,)}
-        if name == "test":
-            try:
-                with open(CMD, "w", encoding="utf-8") as f:
-                    f.write("buzz")
-                self.plog("测试强震 255（约 2 秒后自动归零）")
-                return {"ok": True, "message": "已发强震"}
-            except Exception as e:
-                return {"ok": False, "message": "投递失败: %r" % (e,)}
-        if name in ("recycle", "reload"):
-            fn = self._recycler if name == "recycle" else self._reloader
-            if fn is None:
-                return {"ok": False, "message": "当前形态不支持（请用脚本形态）"}
-
+                return _fail(e)
+        if name == "recycle":
             def run():
                 try:
-                    self.plog("开始 %s …" % ("设备重连" if name == "recycle" else "重载全链路"))
-                    fn()
-                    self.plog("%s 完成" % ("设备重连" if name == "recycle" else "重载全链路"))
+                    self.plog("Quick re-attach started")
+                    self._service.quick_cycle()
+                    self.plog("Quick re-attach finished")
                 except Exception as e:
-                    self.plog("%s 失败: %r" % (name, e))
+                    self.plog("Quick re-attach failed: %r" % (e,))
             threading.Thread(target=run, daemon=True).start()
-            return {"ok": True, "message": "已开始，日志里会有进度"}
-        return {"ok": False, "message": "未知动作"}
+            return _ok("Started; progress appears in the log")
+        if name == "reload":
+            return self.bridge_reload()
+        return {"ok": False, "message": "Unknown action"}
 
-    # ---- 状态 ----
     def state(self):
+        """Live monitor snapshot (envelope, write rate, engine health)."""
         probe = _tail_json(PROBE) or {}
-        stats = _stats_line()
+        stats = logs.last_line(STATS)
         writes = probe.get("writes") or 0
         now = time.time()
         self._wsamples.append((now, writes))
@@ -408,7 +741,6 @@ class Api:
             self._wsamples.popleft()
         w_per_s = 0.0
         if len(self._wsamples) >= 2:
-            # 取「至少 1 秒前」的样本当基准；不足 1 秒就退而用最早的
             base_t, base_w = self._wsamples[0]
             for t, w in self._wsamples:
                 if now - t <= 1.0:
@@ -417,80 +749,39 @@ class Api:
             span = now - base_t
             if span >= 0.5:
                 w_per_s = max(0.0, (writes - base_w) / span)
-
-        # 瞬时电平：界面要跟着手感走，不能用周期峰值
         ch = probe.get("level") or [0, 0]
-        # 扳机模式由探针持久记录（0x51 一到就更新），不再靠 trig_log 的
-        # 200ms 窗口去猜——那会让"冲击"只在命中那一刻闪一下。
         tm = probe.get("trig_mode")
         if tm is not None:
-            self._last_mode = "冲击" if int(tm) == 2 else ("常态" if int(tm) == 1 else "释放")
-
-        age = now - os.path.getmtime(STATS) if os.path.exists(STATS) else 999
-        pid = _engine_pid()
-        if not pid:
-            link_state, link_text = "bad", "引擎未运行"
-        elif age > 26:
-            link_state, link_text = "warn", "流已静默 %s" % (
-                ">99s" if age > 99 else "%ds" % int(age))
-        else:
-            link_state, link_text = "on", "链路在线"
-
-        # 握手：看 stats 的 frames 是否还在涨（涨=引擎确实在发 0x57）
+            self._last_mode = "impact" if int(tm) == 2 else ("steady" if int(tm) == 1 else "release")
         frames = 0
-        line = ""
-        if stats:
-            seg = stats.split("|")
-            head = seg[0]
-            if "frames=" in head:
-                try:
-                    frames = int(head.split("frames=")[1].split()[0])
-                except Exception:
-                    frames = 0
-            verdict = ""
-            for s in seg:
-                if "判层=" in s:
-                    verdict = s.split("判层=")[1].split("本周期")[0].strip()
-            body = head.split("]")[-1].strip() if "]" in head else ""
-            line = "%s · %s" % (body, verdict) if body else verdict
-
+        if "frames=" in stats:
+            try:
+                frames = int(stats.split("frames=")[1].split()[0])
+            except Exception:
+                frames = 0
         if frames and self._last_frames is not None and frames > self._last_frames:
-            handshake = "0x57 在流"
+            handshake = "streaming"
         elif frames:
-            handshake = "0x57 静默"
+            handshake = "silent"
         else:
-            handshake = "等待握手"
+            handshake = "waiting"
         self._last_frames = frames
-
+        fa = self._service.frame_activity() if self._service else {}
         return {
-            # seq：探针累计写数。前端拿它判"有没有新样本"，避免同一帧重复入图
-            "seq": writes,
-            "channels": [probe.get("trig_level") or 0, ch[0], ch[1]],
-            "writes_per_s": round(w_per_s, 1),
-            # 预算分母 = 1/k5_min_iv。界面写死 12.5，min_iv 一调小读数必然"超预算"，
-            # 看起来像 bug（2026-11-21 就是被这个误导的）。
-            "budget_per_s": _budget_per_s(),
-            "fails": probe.get("fail", 0),
-            "avg_ms": probe.get("avg_ms", 0.0),
-            "link_state": link_state,
-            "link_text": link_text,
-            "engine_pid": pid or "",
-            "handshake": handshake,
-            "trig_mode": self._last_mode,
-            "status_line": line,
-            # 引擎侧健康/报错（飞智自己的视角，15s 缓存）
-            "engine": _engine_cached(),
-            "muted": self.muted(),
-            "log": list(self._log)[-40:],
+            "seq": writes, "channels": [probe.get("trig_level") or 0, ch[0], ch[1]],
+            "writes_per_s": round(w_per_s, 1), "budget_per_s": _budget_per_s(),
+            "fails": probe.get("fail", 0), "avg_ms": probe.get("avg_ms", 0.0),
+            "handshake": handshake, "trig_mode": self._last_mode,
+            "status_line": fa.get("summary") or "", "engine": _engine_cached(),
+            "muted": self.muted(), "log": list(self._log)[-60:],
         }
 
 
-def _dark_titlebar(title, timeout=8.0, dark=False):
-    """把系统标题栏切成深/浅色（2026-11-22 界面改苹果浅色系 → 默认 light）。
-
-    WebView2 只管内容区，标题栏是 DWM 画的——颜色不合就是"半成品"。
-    DWMWA_USE_IMMERSIVE_DARK_MODE：新版本 20，旧版本 19。
-    """
+# ---------------------------------------------------------------------------
+# Window / tray glue
+# ---------------------------------------------------------------------------
+def _dark_titlebar(title, timeout=8.0, dark=True):
+    """Match the DWM title bar to the theme (WebView2 only paints the client area)."""
     def work():
         try:
             import ctypes
@@ -508,40 +799,84 @@ def _dark_titlebar(title, timeout=8.0, dark=False):
             dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
             val = ctypes.c_int(1 if dark else 0)
             for attr in (20, 19):
-                dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), attr,
-                                          ctypes.byref(val), ctypes.sizeof(val))
+                dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), attr, ctypes.byref(val), ctypes.sizeof(val))
         except Exception:
             pass
     threading.Thread(target=work, daemon=True).start()
 
 
-def run(recycler=None, reloader=None, issues=None):
+def run(service, notifier, instance, args, issues=None):
     import webview
 
-    api = Api(recycler=recycler, reloader=reloader, issues=issues)
-    # ⚠ 波形采集默认关：它是引擎诊断流的"第二个订阅者"，每次连接/断开都与
-    # urb 数据段卡死（dw=88-117s，§38.3）强相关——隔离验证（§38.3 建议）未做前不启用。
-    # 想试：motor_config.json 加 "engine_wave": 1（风险自负）
-    import json as _json
+    api = Api(service=service, notifier=notifier, issues=issues, args=args)
     try:
-        _cfgw = _json.load(open(CFG_PATH, encoding="utf-8")).get("engine_wave", 0)
+        cfg, _ = config.load_cfg()
+        if (cfg or {}).get("engine_wave", 0):
+            engine_wave.start()
     except Exception:
-        _cfgw = 0
-    if _cfgw:
-        engine_wave.start()
-    else:
-        api.plog("引擎波形采集已关闭（与 117s 卡死相关，隔离验证未做）")
-    ui = _ui_dir()
-    index = os.path.join(ui, "index.html")
+        pass
+    index = os.path.join(paths.ui_dir(), "index.html")
     if not os.path.isfile(index):
-        raise RuntimeError("缺少界面文件: %s" % index)
+        raise RuntimeError("Dashboard files missing: %s" % index)
+    prefs = settings.load()
+    hidden = bool(args and (args.tray or args.autostart)) or prefs.get("start_minimized")
+    _dark_titlebar(WINDOW_TITLE, dark=prefs.get("theme", "dark") == "dark")
+    window = webview.create_window(
+        WINDOW_TITLE, url=index, js_api=api, width=1180, height=780, min_size=(900, 600),
+        background_color="#0B1120" if prefs.get("theme", "dark") == "dark" else "#F8FAFC",
+        text_select=False, easy_drag=False, hidden=hidden)
+    api._window = window
 
-    api.plog("界面载入 %s" % os.path.basename(index))
-    _dark_titlebar("haptics bridge", dark=True)
-    w = webview.create_window(
-        "haptics bridge", url=index, js_api=api,
-        width=1040, height=812, min_size=(760, 560),
-        background_color="#000000", text_select=False, easy_drag=False,
-    )
-    webview.start(debug=False, http_server=False)
-    return w
+    def show():
+        try:
+            window.show()
+            window.restore()
+        except Exception:
+            pass
+        try:
+            window.evaluate_js("window.XH && XH.onShown && XH.onShown()")
+        except Exception:
+            pass
+
+    def on_closing():
+        if api._exiting:
+            return True
+        if settings.load().get("close_to_tray", True) and api._tray is not None:
+            window.hide()
+            if notifier and not getattr(api, "_tray_hint_shown", False):
+                api._tray_hint_shown = True
+                api._tray.notify(APP_NAME, "Still running in the system tray. Right-click the icon to exit.")
+            return False
+        api._exiting = True
+        return True
+
+    window.events.closing += on_closing
+
+    def on_controllers():
+        show()
+        try:
+            window.evaluate_js("window.XH && XH.go('controllers')")
+        except Exception:
+            pass
+
+    try:
+        import tray as tray_mod
+        api._tray = tray_mod.Tray(service, on_open=show, on_exit=api.app_exit, on_controllers=on_controllers)
+        api._tray.start()
+        if notifier is not None:
+            notifier.sink = api._tray.notify
+    except Exception as e:
+        api._tray = None
+        api.plog("System tray unavailable: %r" % (e,))
+
+    def show_listener():
+        while not api._exiting:
+            if instance.wait_show(1000):
+                show()
+    threading.Thread(target=show_listener, name="show-listener", daemon=True).start()
+
+    webview.start(debug=bool(os.environ.get("XHAPTIC_DEBUG")), http_server=False)
+    api._exiting = True
+    if api._tray:
+        api._tray.stop()
+    return window

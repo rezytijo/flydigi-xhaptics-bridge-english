@@ -1,153 +1,446 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<title>haptics bridge</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>X-Haptic Bridge Toolkit</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<a class="skip" href="#content" data-i18n="a11y.skip">Skip to content</a>
 
-<header class="bar">
-  <div class="brand">
-    <span class="mark"></span>
-    <span class="title">haptics bridge</span>
-    <span class="ver">k5 / v11</span>
-  </div>
-  <nav class="tabs" id="tabs">
-    <button class="tab on" data-view="monitor">监视</button>
-    <button class="tab" data-view="motor">马达</button>
-    <button class="tab" data-view="trigger">扳机</button>
-  </nav>
-  <div class="bar-right">
-    <div class="pill" id="link"><span class="dot"></span><span id="link-text">连接中</span></div>
-    <button class="btn mute" id="btn-mute"><span id="mute-label">暂停震动</span></button>
-  </div>
-</header>
+<!-- Line icon sprite (stroke icons, 24px grid) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/></symbol>
+  <symbol id="i-checklist" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5 2.5-2.5M3.5 18l1.5 1.5 2.5-2.5"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></symbol>
+  <symbol id="i-gamepad" viewBox="0 0 24 24"><path d="M6 8h12a4 4 0 0 1 3.9 4.8l-.9 4.5a2.5 2.5 0 0 1-4.3 1.2L14.5 16h-5l-2.2 2.5a2.5 2.5 0 0 1-4.3-1.2l-.9-4.5A4 4 0 0 1 6 8z"/><path d="M8 11v3M6.5 12.5h3"/><circle cx="15.5" cy="11.5" r=".6"/><circle cx="17.5" cy="13.5" r=".6"/></symbol>
+  <symbol id="i-waves" viewBox="0 0 24 24"><path d="M2 12h2l2-6 3 12 3-9 3 6 2-3h5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-tool" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M7 9l3 2.5L7 14M12.5 14H17"/><path d="M8 21h8"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-tray" viewBox="0 0 24 24"><path d="M4 13h4l2 3h4l2-3h4"/><path d="M5.5 5h13L21 13v6H3v-6z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.7-4.3L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.7 4.3L20 16"/><path d="M20 20v-4h-4"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 5v14l11-7z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17.5v.01"/></symbol>
+  <symbol id="i-error" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15 9l-6 6M9 9l6 6"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.01"/></symbol>
+  <symbol id="i-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5"/><path d="M4 19h16"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4M7 9l5-5 5 5"/><path d="M4 19h16"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-audio" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M10 10h4v4h-4zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
+  <symbol id="i-usb" viewBox="0 0 24 24"><path d="M12 3v14"/><circle cx="12" cy="19" r="2"/><path d="m9 6 3-3 3 3M12 13l-4-2V8M12 11l4-2V7"/><rect x="15" y="5" width="2" height="2"/><circle cx="8" cy="7" r="1"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8.2 8 9 4.6-.8 8-4.5 8-9V6z"/></symbol>
+  <symbol id="i-shield-check" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8.2 8 9 4.6-.8 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></symbol>
+  <symbol id="i-vibrate" viewBox="0 0 24 24"><rect x="8" y="4" width="8" height="16" rx="2"/><path d="M4 8v8M20 8v8M2 10v4M22 10v4"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-lang" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="i-logo" viewBox="0 0 24 24"><path d="M2 12h3l2-5 3 10 3-8 2 5 2-2h5"/></symbol>
+</svg>
 
-<main>
-
-  <!-- ============ 监视 ============ -->
-  <div class="view on" data-view="monitor">
-    <section class="card chart-card">
-      <div class="card-head">
-        <h2>包络</h2>
-        <div class="legend">
-          <span><i class="k t"></i>扳机</span>
-          <span><i class="k l"></i>左握把</span>
-          <span><i class="k r"></i>右握把</span>
-        </div>
-      </div>
-      <div class="canvas-wrap"><canvas id="wave"></canvas></div>
-      <div class="reads">
-        <div class="read"><span class="rl">扳机</span><span class="rv" id="v-t">0</span></div>
-        <div class="read"><span class="rl">左握把</span><span class="rv" id="v-l">0</span></div>
-        <div class="read"><span class="rl">右握把</span><span class="rv" id="v-r">0</span></div>
-        <div class="read sep"><span class="rl">写入</span><span class="rv" id="v-w">0</span><span class="ru">次/秒</span></div>
-        <div class="read"><span class="rl">失败</span><span class="rv" id="v-f">0</span></div>
-        <div class="read"><span class="rl">耗时</span><span class="rv" id="v-ms">0</span><span class="ru">ms</span></div>
-      </div>
-    </section>
-
-    <div class="side">
-      <section class="card">
-        <div class="card-head"><h2>设备</h2><span class="hint" id="trig-mode">常态</span></div>
-        <div class="kv"><span>引擎</span><b id="k-pid">—</b></div>
-        <div class="kv"><span>虚拟设备</span><b>37d7:2502</b></div>
-        <div class="kv"><span>握手</span><b id="k-link">—</b></div>
-        <div class="budget">
-          <div class="budget-head"><span>写入预算</span><b><i id="k-w">0</i> / <i id="k-b">12.5</i></b></div>
-          <div class="meter"><i id="m-fill"></i></div>
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-head"><h2>动作</h2></div>
-        <div class="actions">
-          <button class="btn" data-act="zero">马达归零</button>
-          <button class="btn" data-act="test">测试强震</button>
-          <button class="btn" data-act="recycle">设备重连</button>
-          <button class="btn" data-act="reload">重载全链路</button>
-        </div>
-        <p class="note" id="note">参数热加载，约 1 秒生效。</p>
-      </section>
-
-      <section class="card">
-        <div class="card-head"><h2>引擎</h2><span class="hint" id="eng-out">—</span></div>
-        <div class="kv"><span>引擎侧</span><b id="k-eng">—</b></div>
-        <div class="kv" id="eng-err-row" style="display:none"><span>报错</span><b id="k-eng-err">—</b></div>
-        <p class="note">数据来自引擎诊断接口，15 秒缓存；报错非空才显示。</p>
-      </section>
-
-      <section class="card">
-        <div class="card-head"><h2>引擎波形</h2><span class="hint" id="wave-state">—</span></div>
-        <canvas id="wave-canvas" width="880" height="240"></canvas>
-        <p class="note">grip 左/右/合 + audioIn（引擎诊断流实时波形，~31 帧/s）。</p>
-      </section>
+<div class="shell">
+  <aside class="sidebar" aria-label="Main navigation">
+    <div class="brand">
+      <div class="logo" aria-hidden="true"><svg class="i"><use href="#i-logo"/></svg></div>
+      <div><b>X-Haptic Bridge</b><small data-i18n="app.subtitle">Universal Audio Haptics for XInput Controllers</small></div>
     </div>
+    <nav class="nav" id="nav" role="list">
+      <button data-page="overview" role="listitem"><svg class="i" aria-hidden="true"><use href="#i-home"/></svg><span class="lbl" data-i18n="nav.overview">Overview</span></button>
+      <button data-page="requirements" role="listitem"><svg class="i" aria-hidden="true"><use href="#i-checklist"/></svg><span class="lbl" data-i18n="nav.requirements">Requirements</span><span class="badge" id="nav-req-badge" hidden></span></button>
+      <button data-page="install" role="listitem"><svg class="i" aria-hidden="true"><use href="#i-wrench"/></svg><span class="lbl" data-i18n="nav.install">Fix &amp; Install</span></button>
+      <button data-page="bridge" role="listitem"><svg class="i" aria-hidden="true"><use href="#i-power"/></svg><span class="lbl" data-i18n="nav.bridge">Bridge Control</span></button>
+      <button data-page="controllers" role="listitem"><svg class="i" aria-hidden="true"><use href="#i-gamepad"/></svg><span class="lbl" data-i18n="nav.controllers">Controllers</span></button>
+      <button data-page="haptics" role="listitem"><svg class="i" aria-hidden="true"><use href="#i-vibrate"/></svg><span class="lbl" data-i18n="nav.haptics">Haptics</span></button>
+      <button data-page="startup" role="listitem"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span class="lbl" data-i18n="nav.startup">Auto Startup</span></button>
+      <button data-page="tools" role="listitem"><svg class="i" aria-hidden="true"><use href="#i-tool"/></svg><span class="lbl" data-i18n="nav.tools">Tools</span></button>
+      <div class="nav-sep" role="presentation"></div>
+      <button data-page="settings" role="listitem"><svg class="i" aria-hidden="true"><use href="#i-settings"/></svg><span class="lbl" data-i18n="nav.settings">Settings</span></button>
+      <button data-page="uninstall" role="listitem"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg><span class="lbl" data-i18n="nav.uninstall">Uninstall</span></button>
+    </nav>
+    <div class="side-foot">
+      <div class="row"><span class="txt" data-i18n="foot.version">Version</span><b id="foot-version">—</b></div>
+      <div class="row" role="status" aria-live="polite"><span class="dot" id="foot-dot" aria-hidden="true"></span><span class="txt" id="foot-conn">—</span></div>
+    </div>
+  </aside>
 
-    <section class="card log-card">
-      <div class="card-head"><h2>日志</h2><button class="link" id="btn-clear">清空</button></div>
-      <pre class="log" id="log"></pre>
-    </section>
-  </div>
-
-  <!-- ============ 马达 ============ -->
-  <div class="view" data-view="motor">
-    <section class="card">
-      <div class="card-head"><h2>处理模式</h2><span class="hint">三代曲线切换 · 约 1 秒生效</span></div>
-      <div class="mode-seg" id="mode-seg">
-        <button class="seg" data-mode="legacy">第一版 · 旧两级</button>
-        <button class="seg" data-mode="d1">D1 · 合并曲线</button>
-        <button class="seg" data-mode="pcen">自适应 · PCEN</button>
+  <div class="main">
+    <header class="header">
+      <h1>X-Haptic Bridge Toolkit</h1>
+      <div class="chips" role="status" aria-live="polite">
+        <span class="chip" id="chip-bridge" title="Bridge status"></span>
+        <span class="chip" id="chip-ctrl" title="Physical controller"></span>
+        <span class="chip" id="chip-admin" title="Administrator privileges"></span>
       </div>
-      <p class="note">
-        <b>第一版</b>：floor + boost 两级串联，最早的回滚用曲线；
-        <b>D1</b>：单级转子合并曲线，当前主力；
-        <b>自适应</b>：PCEN 能量归一——小声自动提、大声自动压，打击保留绝对对比度。
-        切换同时写入 k5_rotor_gain 与 k5_pcen 两个键。
-      </p>
-    </section>
-    <div class="grid2">
-      <section class="card">
-        <div class="card-head"><h2>握把马达</h2><span class="hint">转子补偿</span></div>
-        <div class="params" id="params-motor"></div>
+      <div class="spacer"></div>
+      <button class="icon-btn" id="btn-theme" data-i18n-aria="header.theme" aria-label="Switch theme" title="Switch theme"><svg class="i"><use href="#i-sun"/></svg></button>
+      <button class="icon-btn" id="btn-min" data-i18n-aria="header.minimize" aria-label="Minimize" title="Minimize"><svg class="i"><use href="#i-minus"/></svg></button>
+      <button class="icon-btn" id="btn-close" data-i18n-aria="header.close" aria-label="Close window (keeps running in tray)" title="Close window (keeps running in tray)"><svg class="i"><use href="#i-x"/></svg></button>
+    </header>
+
+    <main class="content" id="content" tabindex="-1">
+
+      <!-- ================= OVERVIEW ================= -->
+      <section class="page" data-page="overview" aria-labelledby="h-overview">
+        <div class="page-head"><div><h2 id="h-overview" data-i18n="nav.overview">Overview</h2><p data-i18n="ov.lead">Everything you need to feel your game's audio through your controller.</p></div></div>
+        <div id="ov-alert"></div>
+        <div class="hero">
+          <div class="hero-main">
+            <div class="hero-state">
+              <div class="hero-ring" id="ov-ring"><svg class="i"><use href="#i-power"/></svg></div>
+              <div><h3 id="ov-title">—</h3><p id="ov-sub">—</p></div>
+            </div>
+            <div class="hero-actions">
+              <button class="btn primary xl" id="ov-primary"><svg class="i"><use href="#i-play"/></svg><span>—</span></button>
+              <button class="btn lg ghost" id="ov-mute"><svg class="i"><use href="#i-pause"/></svg><span data-i18n="ov.pause">Pause haptics</span></button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3 data-i18n="ov.readiness">Application readiness</h3><button class="link-btn" data-go="requirements"><span data-i18n="ov.details">Details</span><svg class="i" style="width:14px;height:14px"><use href="#i-chev"/></svg></button></div>
+            <div class="ready-list" id="ov-ready"></div>
+          </div>
+        </div>
+        <div class="grid g4" style="margin-top:14px" id="ov-cards"></div>
+        <div class="card" style="margin-top:14px">
+          <div class="card-head"><h3 data-i18n="ov.pipeline">Operational pipeline</h3><span class="hint" data-i18n="ov.pipeline_hint">Live status of each stage while the bridge runs</span></div>
+          <div class="pipeline" id="ov-pipeline" role="list"></div>
+        </div>
       </section>
-      <section class="card">
-        <div class="card-head"><h2>写入节流</h2><span class="hint">DPC 预算</span></div>
-        <div class="params" id="params-throttle"></div>
-        <p class="note">
-          上限 = 1 / <b>k5_min_iv</b>（当前配置 0.036 s → 约 28 次/秒），表头分母会自动跟着变。<br>
-          历史那条「12.5 次/秒安全线」是 k5 写还跑在主进程、HID 写会阻塞 urb 线程时代的推断；
-          写进程独立后前提不再成立——21 号实测 7 次/秒同样会断联，说明断联与写入率无关。
-        </p>
+
+      <!-- ================= REQUIREMENTS ================= -->
+      <section class="page" data-page="requirements" aria-labelledby="h-req">
+        <div class="page-head">
+          <div><h2 id="h-req" data-i18n="nav.requirements">Requirements</h2><p data-i18n="req.lead">Components the bridge needs. Only items that need repair show a Fix button.</p></div>
+          <div class="actions">
+            <button class="btn" id="req-rescan"><svg class="i"><use href="#i-refresh"/></svg><span data-i18n="req.rescan">Rescan</span></button>
+            <button class="btn primary" id="req-fixall"><svg class="i"><use href="#i-wrench"/></svg><span data-i18n="req.fixall">Fix All Missing Requirements</span></button>
+          </div>
+        </div>
+        <div id="req-summary"></div>
+        <div class="card"><table class="table" aria-describedby="h-req">
+          <thead><tr><th data-i18n="req.component">Component</th><th data-i18n="req.expected">Expected</th><th data-i18n="req.installed">Installed</th><th data-i18n="req.status">Status</th><th><span class="sr-only" data-i18n="req.action">Action</span></th></tr></thead>
+          <tbody id="req-rows"><tr><td colspan="5" class="empty" data-i18n="common.loading">Loading…</td></tr></tbody>
+        </table></div>
       </section>
-    </div>
+
+      <!-- ================= INSTALL WIZARD ================= -->
+      <section class="page" data-page="install" aria-labelledby="h-inst">
+        <div class="page-head">
+          <div><h2 id="h-inst" data-i18n="nav.install">Fix &amp; Install</h2><p data-i18n="inst.lead">A guided setup that downloads official components, verifies them and configures the bridge.</p></div>
+          <div class="actions">
+            <button class="btn" id="inst-cancel" disabled><svg class="i"><use href="#i-x"/></svg><span data-i18n="common.cancel">Cancel</span></button>
+            <button class="btn primary" id="inst-start"><svg class="i"><use href="#i-play"/></svg><span data-i18n="inst.start">Start setup</span></button>
+          </div>
+        </div>
+        <div id="inst-alert"></div>
+        <div class="wizard">
+          <div class="card"><ol class="steps" id="inst-steps"></ol></div>
+          <div class="stack">
+            <div class="card">
+              <div class="card-head"><h3 id="inst-title" data-i18n="inst.title_idle">Ready to set up X-Haptic Bridge</h3><span class="chip" id="inst-state"></span></div>
+              <div style="display:flex;align-items:baseline;gap:14px"><span class="big-pct" id="inst-pct">0%</span><span class="muted" data-i18n="inst.overall">Overall progress</span></div>
+              <div class="progress" style="margin-top:8px" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="inst-bar" aria-labelledby="inst-title"><i></i></div>
+              <p class="note" id="inst-current"></p>
+              <div id="inst-download" hidden style="margin-top:12px">
+                <div class="small muted" id="inst-dl-lbl"></div>
+                <div class="progress sm" style="margin-top:6px"><i id="inst-dl-bar"></i></div>
+              </div>
+              <div class="comp-list" id="inst-comps"></div>
+              <p class="note" id="inst-cancel-reason"></p>
+            </div>
+            <div class="card">
+              <div class="card-head"><h3 data-i18n="inst.activity">Activity</h3></div>
+              <div class="log-box" id="inst-log" aria-live="polite"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= BRIDGE CONTROL ================= -->
+      <section class="page" data-page="bridge" aria-labelledby="h-bridge">
+        <div class="page-head"><div><h2 id="h-bridge" data-i18n="nav.bridge">Bridge Control</h2><p data-i18n="br.lead">Start, stop and monitor the audio haptics bridge.</p></div></div>
+        <div id="br-alert"></div>
+        <div class="card">
+          <div class="card-head"><h3><span data-i18n="br.status">Status</span> <span class="chip" id="br-chip"></span></h3><span class="hint" id="br-step"></span></div>
+          <div class="ctrl-btns">
+            <button class="btn primary xl" id="br-start"><svg class="i"><use href="#i-play"/></svg><span data-i18n="br.start">Start</span></button>
+            <button class="btn xl" id="br-stop"><svg class="i"><use href="#i-stop"/></svg><span data-i18n="br.stop">Stop</span></button>
+            <button class="btn xl" id="br-restart"><svg class="i"><use href="#i-rotate"/></svg><span data-i18n="br.restart">Restart</span></button>
+          </div>
+        </div>
+        <div class="card"><div class="card-head"><h3 data-i18n="br.details">Details</h3></div><div class="metric-grid" id="br-metrics"></div></div>
+        <div class="card" id="br-verify-card">
+          <div class="card-head"><h3><svg class="i"><use href="#i-shield-check"/></svg><span data-i18n="br.verify_title">Confirm that it works</span></h3><span class="chip" id="br-verified"></span></div>
+          <p class="muted small" data-i18n="br.verify_text">Play music or a game. If your controller vibrates with the sound, confirm it below. Automatic startup is only available after this confirmation.</p>
+          <div class="actions" style="margin-top:12px">
+            <button class="btn primary" id="br-works"><svg class="i"><use href="#i-check"/></svg><span data-i18n="br.works">Yes, I feel the vibration</span></button>
+            <button class="btn" id="br-notworks"><span data-i18n="br.notworks">No vibration</span></button>
+          </div>
+        </div>
+        <div class="card"><div class="card-head"><h3 data-i18n="br.events">Recent events</h3></div><div class="log-box" id="br-events"></div></div>
+      </section>
+
+      <!-- ================= CONTROLLERS ================= -->
+      <section class="page" data-page="controllers" aria-labelledby="h-ctrl">
+        <div class="page-head">
+          <div><h2 id="h-ctrl" data-i18n="nav.controllers">Controllers</h2><p data-i18n="ct.lead">Choose the physical controller that should vibrate. Hold a button to see which card reacts.</p></div>
+          <div class="actions"><button class="btn" id="ct-rescan"><svg class="i"><use href="#i-refresh"/></svg><span data-i18n="ct.rescan">Rescan Controllers</span></button></div>
+        </div>
+        <div id="ct-alert"></div>
+        <div class="pads" id="ct-pads"></div>
+        <div class="card" style="margin-top:14px">
+          <div class="card-head"><h3 data-i18n="ct.tester">Input tester</h3>
+            <div class="seg" id="ct-tester-slot" role="group" aria-label="Slot"></div></div>
+          <div class="tester">
+            <div class="gp" id="gp" aria-label="Gamepad visualisation" role="img"></div>
+            <div class="trig" id="gp-side"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= HAPTICS ================= -->
+      <section class="page" data-page="haptics" aria-labelledby="h-hap">
+        <div class="page-head">
+          <div><h2 id="h-hap" data-i18n="nav.haptics">Haptics</h2><p data-i18n="hp.lead">How strong the vibration feels. Changes apply about one second after you release a slider.</p></div>
+          <div class="actions">
+            <button class="btn" id="hp-import"><svg class="i"><use href="#i-upload"/></svg><span data-i18n="hp.import">Import Configuration</span></button>
+            <button class="btn" id="hp-export"><svg class="i"><use href="#i-download"/></svg><span data-i18n="hp.export">Export Configuration</span></button>
+          </div>
+        </div>
+        <div class="grid g2">
+          <div class="card">
+            <div class="card-head"><h3 data-i18n="hp.preset">Preset</h3></div>
+            <div class="seg" id="hp-presets" role="group" aria-label="Preset">
+              <button data-preset="soft" data-i18n="hp.soft">Soft</button>
+              <button data-preset="balanced" data-i18n="hp.balanced">Balanced</button>
+              <button data-preset="strong" data-i18n="hp.strong">Strong</button>
+              <button data-preset="custom" data-i18n="hp.custom">Custom</button>
+            </div>
+            <div style="margin-top:18px" id="hp-basic"></div>
+            <div class="actions">
+              <button class="btn primary" id="hp-apply"><span data-i18n="hp.apply">Apply</span></button>
+              <button class="btn" id="hp-reset"><span data-i18n="hp.reset">Reset to Default</span></button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3 data-i18n="hp.output">Output</h3></div>
+            <div class="toggle">
+              <div class="t-txt"><b data-i18n="hp.enable">Audio haptics</b><small data-i18n="hp.enable_help">Turn off to keep the bridge running without vibration.</small></div>
+              <button class="sw" role="switch" id="hp-enabled" aria-checked="true" aria-labelledby="hp-enabled-lbl"><span class="sr-only" id="hp-enabled-lbl">Audio haptics</span></button>
+            </div>
+            <div class="field" style="margin-top:14px">
+              <label for="hp-slot" data-i18n="hp.slot">Output controller</label>
+              <select id="hp-slot"></select>
+              <span class="f-help" data-i18n="hp.slot_help">Set on the Controllers page; the bridge must be restarted after a change.</span>
+            </div>
+            <div class="field">
+              <span class="f-lbl" data-i18n="hp.backend">Output backend</span>
+              <div class="seg" id="hp-backend" role="group" aria-label="Output backend">
+                <button data-backend="xinput">XInput</button>
+                <button data-backend="k5">Flydigi APEX 5 (k5)</button>
+              </div>
+              <span class="f-help" data-i18n="hp.backend_help">XInput works with any Xbox-compatible controller. k5 is only for a wired Flydigi APEX 5.</span>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <details class="tech" id="hp-adv">
+            <summary data-i18n="hp.advanced">Advanced settings</summary>
+            <div style="padding:6px 14px 14px">
+              <p class="note" data-i18n="hp.advanced_help">Expert parameters of the original bridge. Every change is hot-reloaded and clamped to a safe range.</p>
+              <div class="grid g2" style="margin-top:12px">
+                <div><h4 class="small muted" style="margin-bottom:10px" data-i18n="adv.motor">Grip motors</h4><div class="params" id="params-motor"></div></div>
+                <div><h4 class="small muted" style="margin-bottom:10px" data-i18n="adv.throttle">Write throttling</h4><div class="params" id="params-throttle"></div>
+                  <h4 class="small muted" style="margin:16px 0 10px" data-i18n="adv.mode">Processing mode</h4>
+                  <div class="seg" id="mode-seg" role="group">
+                    <button data-mode="legacy" data-i18n="adv.mode_legacy">Legacy two-stage</button>
+                    <button data-mode="d1" data-i18n="adv.mode_d1">D1 merged curve</button>
+                    <button data-mode="pcen" data-i18n="adv.mode_pcen">Adaptive PCEN</button>
+                  </div>
+                </div>
+              </div>
+              <div id="trigger-adv">
+                <h4 class="small muted" style="margin:18px 0 10px" data-i18n="adv.triggers">Adaptive triggers (Flydigi APEX 5 / k5 only)</h4>
+                <div class="grid g3"><div class="params" id="params-impact"></div><div class="params" id="params-damp"></div><div class="params" id="params-legacy"></div></div>
+              </div>
+              <div class="alert info" id="trigger-na" hidden><svg class="i"><use href="#i-info"/></svg><div class="a-body"><b data-i18n="adv.trig_na_t">Adaptive triggers are not available</b><p data-i18n="adv.trig_na">Generic XInput has no trigger force-feedback. Trigger effects are approximated with short rumble pulses, so trigger settings are hidden for the XInput backend.</p></div></div>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- ================= AUTO STARTUP ================= -->
+      <section class="page" data-page="startup" aria-labelledby="h-start">
+        <div class="page-head"><div><h2 id="h-start" data-i18n="nav.startup">Auto Startup</h2><p data-i18n="as.lead">Start the bridge automatically after you sign in to Windows.</p></div>
+          <div class="actions"><button class="btn" id="as-refresh"><svg class="i"><use href="#i-refresh"/></svg><span data-i18n="common.refresh">Refresh</span></button></div></div>
+        <div id="as-alert"></div>
+        <div class="card">
+          <div class="toggle">
+            <div class="t-txt"><b data-i18n="as.toggle">Start X-Haptic Bridge automatically when I sign in to Windows.</b><small id="as-toggle-help"></small></div>
+            <button class="sw" role="switch" id="as-switch" aria-checked="false" aria-label="Automatic startup"></button>
+          </div>
+          <div class="field" style="margin-top:14px;max-width:320px">
+            <label for="as-delay" data-i18n="as.delay">Startup delay (seconds)</label>
+            <input type="number" id="as-delay" min="0" max="600" step="5" value="20">
+            <span class="f-help" data-i18n="as.delay_help">Gives Windows time to load USB and audio drivers.</span>
+          </div>
+        </div>
+        <div class="card"><div class="card-head"><h3 data-i18n="as.status">Status</h3></div><dl class="kv" id="as-kv"></dl></div>
+      </section>
+
+      <!-- ================= TOOLS ================= -->
+      <section class="page" data-page="tools" aria-labelledby="h-tools">
+        <div class="page-head"><div><h2 id="h-tools" data-i18n="nav.tools">Tools</h2><p data-i18n="tl.lead">Diagnostics, logs and the live signal monitor.</p></div></div>
+        <div class="tabs" role="tablist" id="tool-tabs">
+          <button role="tab" aria-selected="true" data-tab="diag" id="tab-diag" aria-controls="tp-diag"><svg class="i"><use href="#i-shield"/></svg><span data-i18n="tl.diag">Diagnostics</span></button>
+          <button role="tab" aria-selected="false" data-tab="logs" id="tab-logs" aria-controls="tp-logs"><svg class="i"><use href="#i-checklist"/></svg><span data-i18n="tl.logs">Logs</span></button>
+          <button role="tab" aria-selected="false" data-tab="monitor" id="tab-monitor" aria-controls="tp-monitor"><svg class="i"><use href="#i-waves"/></svg><span data-i18n="tl.monitor">Live monitor</span></button>
+        </div>
+
+        <div class="tab-panel on" id="tp-diag" role="tabpanel" aria-labelledby="tab-diag">
+          <div class="actions" style="margin-bottom:14px">
+            <button class="btn primary" id="dg-run"><svg class="i"><use href="#i-shield"/></svg><span data-i18n="dg.run">Run Full Diagnostics</span></button>
+            <button class="btn" id="dg-copy"><svg class="i"><use href="#i-copy"/></svg><span data-i18n="dg.copy">Copy Results</span></button>
+            <button class="btn" id="dg-export"><svg class="i"><use href="#i-download"/></svg><span data-i18n="dg.export">Export Report</span></button>
+            <button class="btn" id="dg-folder"><svg class="i"><use href="#i-folder"/></svg><span data-i18n="dg.folder">Open Log Folder</span></button>
+          </div>
+          <div id="dg-summary"></div>
+          <div class="grid g2" id="dg-groups"><div class="card empty" data-i18n="dg.empty">Run diagnostics to check every component.</div></div>
+          <details class="tech" id="dg-raw-wrap" hidden><summary data-i18n="dg.raw">Technical details</summary><pre id="dg-raw"></pre></details>
+        </div>
+
+        <div class="tab-panel" id="tp-logs" role="tabpanel" aria-labelledby="tab-logs">
+          <div class="log-tools">
+            <div class="seg" id="lg-levels" role="group" aria-label="Levels">
+              <button data-level="info" aria-pressed="true" data-i18n="lg.info">Information</button>
+              <button data-level="warning" aria-pressed="true" data-i18n="lg.warning">Warning</button>
+              <button data-level="error" aria-pressed="true" data-i18n="lg.error">Error</button>
+              <button data-level="debug" aria-pressed="false" data-i18n="lg.debug">Debug</button>
+            </div>
+            <div style="flex:1;min-width:200px;position:relative"><input type="search" id="lg-search" data-i18n-ph="lg.search" placeholder="Search logs" aria-label="Search logs"></div>
+            <label class="small muted" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="lg-live" checked> <span data-i18n="lg.live">Live</span></label>
+            <button class="btn sm danger" id="lg-clear"><svg class="i"><use href="#i-trash"/></svg><span data-i18n="lg.clear">Clear Application Logs</span></button>
+          </div>
+          <div class="log-view" id="lg-view" role="log" aria-live="off"></div>
+          <p class="note" data-i18n="lg.note">Chinese bridge messages show a translated summary; the original log files are never modified.</p>
+        </div>
+
+        <div class="tab-panel" id="tp-monitor" role="tabpanel" aria-labelledby="tab-monitor">
+          <div class="card">
+            <div class="card-head"><h3 data-i18n="mon.envelope">Haptic envelope</h3>
+              <div class="legend"><span><i style="background:var(--t-col)"></i><span data-i18n="mon.trigger">Trigger</span></span><span><i style="background:var(--l-col)"></i><span data-i18n="mon.left">Left grip</span></span><span><i style="background:var(--r-col)"></i><span data-i18n="mon.right">Right grip</span></span></div></div>
+            <div class="chart-wrap"><canvas id="wave" aria-label="Envelope chart" role="img"></canvas></div>
+            <div class="reads">
+              <div class="read"><span data-i18n="mon.trigger">Trigger</span><b id="v-t">0</b></div>
+              <div class="read"><span data-i18n="mon.left">Left grip</span><b id="v-l">0</b></div>
+              <div class="read"><span data-i18n="mon.right">Right grip</span><b id="v-r">0</b></div>
+              <div class="read"><span data-i18n="mon.writes">Writes/s</span><b id="v-w">0</b><div class="meter"><i id="m-fill"></i></div></div>
+              <div class="read"><span data-i18n="mon.fails">Failures</span><b id="v-f">0</b></div>
+              <div class="read"><span data-i18n="mon.latency">Write time (ms)</span><b id="v-ms">0</b></div>
+            </div>
+          </div>
+          <div class="grid g2" style="margin-top:14px">
+            <div class="card">
+              <div class="card-head"><h3 data-i18n="mon.device">Device</h3><span class="chip" id="trig-mode"></span></div>
+              <dl class="kv">
+                <dt data-i18n="mon.handshake">Engine stream</dt><dd id="k-link">—</dd>
+                <dt data-i18n="mon.budget">Write budget</dt><dd><span id="k-w">0</span> / <span id="k-b">—</span></dd>
+                <dt data-i18n="mon.engine">Engine health</dt><dd id="k-eng">—</dd>
+                <dt data-i18n="mon.status">Status</dt><dd id="st-line" class="small">—</dd>
+              </dl>
+              <div class="actions" style="margin-top:14px">
+                <button class="btn sm" data-act="zero" data-i18n="mon.zero">Zero motors</button>
+                <button class="btn sm" data-act="test" data-i18n="mon.test">Test buzz</button>
+                <button class="btn sm" data-act="recycle" data-i18n="mon.recycle">Quick re-attach</button>
+                <button class="btn sm" data-act="reload" data-i18n="mon.reload">Reload full chain</button>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h3 data-i18n="mon.wave">Engine waveform</h3><span class="chip" id="wave-state"></span></div>
+              <canvas id="wave-canvas" width="880" height="240"></canvas>
+              <p class="note" data-i18n="mon.wave_note">Waveform capture is off by default (it correlated with stream stalls). Enable "engine_wave" in Advanced settings to use it.</p>
+            </div>
+          </div>
+          <div class="card" style="margin-top:14px"><div class="card-head"><h3 data-i18n="mon.log">Panel log</h3></div><div class="log-box" id="mon-log"></div></div>
+        </div>
+      </section>
+
+      <!-- ================= SETTINGS ================= -->
+      <section class="page" data-page="settings" aria-labelledby="h-set">
+        <div class="page-head"><div><h2 id="h-set" data-i18n="nav.settings">Settings</h2><p data-i18n="st.lead">Appearance, language, tray behaviour and notifications.</p></div></div>
+        <div class="grid g2">
+          <div class="card">
+            <div class="card-head"><h3 data-i18n="st.appearance">Appearance</h3></div>
+            <div class="field"><span class="f-lbl" data-i18n="st.theme">Theme</span>
+              <div class="seg" id="st-theme" role="group"><button data-v="dark" data-i18n="st.dark">Dark</button><button data-v="light" data-i18n="st.light">Light</button></div></div>
+            <div class="field"><span class="f-lbl" data-i18n="st.language">Language</span>
+              <div class="seg" id="st-lang" role="group"><button data-v="en">English</button><button data-v="id">Bahasa Indonesia</button></div></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3 data-i18n="st.behaviour">Window and tray</h3></div>
+            <div id="st-toggles"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3 data-i18n="st.notifications">Notifications</h3><span class="hint" data-i18n="st.notif_hint">Repeated notifications are suppressed automatically.</span></div>
+          <div class="grid g2" id="st-notif"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3 data-i18n="st.about">About</h3></div>
+          <dl class="kv" id="st-about"></dl>
+          <p class="note" data-i18n="st.disclaimer">Not affiliated with Flydigi. Third-party components are downloaded from their official sources and are not redistributed.</p>
+        </div>
+      </section>
+
+      <!-- ================= UNINSTALL ================= -->
+      <section class="page" data-page="uninstall" aria-labelledby="h-un">
+        <div class="page-head"><div><h2 id="h-un" data-i18n="nav.uninstall">Uninstall</h2><p data-i18n="un.lead">Choose what to remove. Shared components are never selected automatically.</p></div></div>
+        <div id="un-alert"></div>
+        <div class="grid g2">
+          <div class="card"><div class="card-head"><h3 data-i18n="un.components">Components</h3><button class="btn sm" id="un-refresh"><svg class="i"><use href="#i-refresh"/></svg><span data-i18n="common.refresh">Refresh</span></button></div>
+            <div id="un-list"><div class="empty" data-i18n="common.loading">Loading…</div></div>
+            <div class="actions" style="margin-top:16px"><button class="btn danger" id="un-start"><svg class="i"><use href="#i-trash"/></svg><span data-i18n="un.start">Uninstall selected</span></button></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3 data-i18n="un.progress">Progress</h3><span class="chip" id="un-state"></span></div>
+            <div style="display:flex;align-items:baseline;gap:14px"><span class="big-pct" id="un-pct">0%</span></div>
+            <div class="progress" style="margin-top:8px" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="un-bar"><i></i></div>
+            <ol class="steps" id="un-steps" style="margin-top:14px"></ol>
+            <div class="log-box" id="un-log" style="margin-top:12px"></div>
+          </div>
+        </div>
+      </section>
+
+    </main>
   </div>
+</div>
 
-  <!-- ============ 扳机 ============ -->
-  <div class="view" data-view="trigger">
-    <div class="grid3">
-      <section class="card">
-        <div class="card-head"><h2>冲击（mode 2）</h2><span class="hint" id="trig-state">—</span></div>
-        <div class="params" id="params-impact"></div>
-      </section>
-      <section class="card">
-        <div class="card-head"><h2>阻尼（mode 1）</h2><span class="hint">顶手</span></div>
-        <div class="params" id="params-damp"></div>
-        <p class="note">阻尼只有手指按在行程中段才摸得到，松开时完全无感。</p>
-      </section>
-      <section class="card">
-        <div class="card-head"><h2>旧爆发</h2><span class="hint">兼容</span></div>
-        <div class="params" id="params-legacy"></div>
-        <p class="note">开启冲击层时旧爆发自动让位，两者同时开会互相抢扳机。</p>
-      </section>
-    </div>
+<div class="scrim" id="scrim" role="presentation">
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-title" id="dlg">
+    <h3 id="dlg-title"></h3>
+    <div class="d-body" id="dlg-body"></div>
+    <div class="actions" id="dlg-actions"></div>
   </div>
+</div>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
-</main>
-
-<footer class="foot"><span id="st-line">等待数据</span></footer>
-
+<script src="i18n.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
