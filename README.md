@@ -19,11 +19,82 @@ Flydigi APEX 5 / APEX 6 Pro · xHaptics engine · adaptive triggers · rumble ·
 个人项目的工程存档：**逆向一个私有 USB 协议，然后用 252 条离线回归把它钉住**。
 仓库里只有我自己写的代码——不含任何厂商二进制、配置包或反编译产物，见文末[免责声明](#免责声明)。
 
-**中文** · [English](#english)
+**中文** · [English](#english) · [Toolkit 2.0 (dashboard)](#x-haptic-bridge-toolkit-20-dashboard-and-easy-launcher)
 
 预编译包（Windows x64）在 [Releases](https://github.com/senxppp/flydigi-xhaptics-bridge/releases)；
 `app.ini` 里的路径出厂留空，首次运行前要先填 `usbip` / `engine` / `engine_dir`
 （其余键见下方配置表）。
+
+## X-Haptic Bridge Toolkit 2.0: dashboard and easy launcher
+
+> **New in 2.0.** A desktop dashboard for everyday players. You never type a PowerShell command, never edit `app.ini` by hand and never change the execution policy. The bridge itself is unchanged; the toolkit wraps it.
+
+![Overview](docs/screenshots/overview.png)
+
+| | |
+|---|---|
+| ![Requirements](docs/screenshots/requirements.png) | ![Fix & Install](docs/screenshots/install.png) |
+| ![Controllers](docs/screenshots/controllers.png) | ![Haptics](docs/screenshots/haptics.png) |
+
+### Getting started (players)
+
+1. Download **`X-Haptic-Bridge-Setup-<version>.exe`** (installs to Program Files and adds Start Menu entries) or **`X-Haptic-Bridge-Portable-<version>.zip`** (extract anywhere).
+2. Double-click **X-Haptic-Bridge.exe**. It is single-instance: launching it again brings the open window to the front.
+3. Go to **Requirements**, then **Fix All Missing Requirements**. The install wizard runs 6 steps with real progress and a cancel button:
+   - compatibility check;
+   - detection;
+   - download of **USB/IP Win2 0.9.8.1** and the **Flydigi xHaptics Engine 5.0.2.12** from their official sources, with size and SHA-256 verified;
+   - interactive vendor installers;
+   - controller selection;
+   - validation.
+
+   The app asks for administrator rights only for this step and for starting the bridge.
+4. Under **Controllers**, choose the physical pad. The virtual APEX 6 Pro is labelled *Virtual* and cannot be selected.
+5. On **Overview**, select **Start Bridge**. When you feel the vibration in a game, select **Yes, I feel the vibration** on *Bridge Control*.
+6. Optional: **Auto Startup** registers a sign-in task. It is only offered after step 5 has validated a manual start, and it turns itself off after 3 failed auto-starts.
+
+Other pages:
+
+- **Haptics:** Soft, Balanced, Strong and Custom presets, overall strength, and left/right motor gain (XInput backend). Advanced engine parameters sit in a collapsible section, with import/export/reset. Adaptive triggers are not shown as working on XInput pads, because XInput has no trigger force channel.
+- **Tools:** a grouped diagnostics report (copy or save as .txt), a live log viewer (level filters, search, Chinese log lines translated to English/Indonesian, clear with confirmation) and a live monitor.
+- **Uninstall:** selective. Shared components such as the USB/IP driver and the Flydigi Engine are never preselected, and the configuration is backed up first.
+- **Tray:** closing the window keeps the bridge running in the system tray, unless you turn that off in Settings. The tray offers Open, Start/Stop/Restart and controller status. Notifications are de-duplicated and can be turned off per type.
+- **Language:** English or Bahasa Indonesia (Settings). Theme: dark or light.
+
+Every error shows a plain explanation, the next step to take and the technical detail, which you can expand and copy.
+
+#### Execution policy, elevation and signing
+
+- The launcher is a normal Windows program. It never runs `Set-ExecutionPolicy` and never passes `-ExecutionPolicy Bypass`. The few system queries it needs (scheduled task, Authenticode) run as inline `-EncodedCommand` script blocks, which the execution policy does not govern.
+- The exe runs *asInvoker*. Starting the bridge, installing components and registering the auto-start task relaunch it elevated through the normal UAC prompt.
+- Release binaries are not code-signed, so SmartScreen may show *Windows protected your PC*. Select *More info*, then *Run anyway*, or verify the file against `SHA256SUMS.txt` first. Vendor installers are checked against a pinned size and SHA-256 before they run, and an invalid Authenticode signature blocks them.
+- The portable copy can register the elevated auto-start task only after the dashboard locks its folder down so that only administrators can write to it (it asks first). An installed copy lives in Program Files, which is already protected.
+
+### Building from source (developers)
+
+```bat
+:: Python 3.11 x64
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt pytest pyinstaller
+.venv\Scripts\python app.py                 :: run the dashboard from source
+.venv\Scripts\python run_tests.py           :: legacy suites + toolkit pytest suite
+
+:: optional: Inno Setup 6 for the installer
+winget install JRSoftware.InnoSetup
+.venv\Scripts\python build.py               :: tests -> dist\X-Haptic-Bridge\ + portable zip + setup.exe + SHA256SUMS
+```
+
+| Path | Purpose |
+|---|---|
+| `app.py` | Entry point (`X-Haptic-Bridge.exe`): single instance, elevation, tray, `--start --tray --page <name> --legacy-panel` |
+| `panel_web.py`, `ui/` | Dashboard (pywebview + WebView2): `index.html`, `style.css`, `app.js`, `i18n.js` |
+| `toolkit/` | Back end: bridge service state machine, requirements scan, installer and uninstaller jobs, USB/IP Win2/legacy client, XInput, diagnostics, logs and translation, auto-start, notifications, friendly errors |
+| `tray.py` | System tray icon (pystray) |
+| `tests/` | pytest suite for the toolkit (`run_tests.py` also runs the original `test_*.py` suites) |
+| `packaging/` | PyInstaller spec (one bundle, three exes) and Inno Setup script |
+| `build.py` | Release build: no PowerShell script, so no execution-policy changes |
+
+The legacy command-line scripts (`Start-全链路.bat`, `reload_chain.py`, `stop_chain.py`) still work for advanced users.
 
 ## English
 
