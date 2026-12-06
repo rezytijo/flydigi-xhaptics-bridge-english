@@ -19,6 +19,9 @@ dist/
 __pycache__/
 *.pyc
 *.spec
+!packaging/*.spec
+.venv/
+.pytest_cache/
 
 # ---- 二进制与存档（走 Releases，不进仓库）----
 *.exe
