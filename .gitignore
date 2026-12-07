@@ -38,3 +38,22 @@ _re/
 ref_apex6/
 *.asar
 *.asar.unpacked
+
+# ---- X-Haptic Bridge Toolkit 2.0 runtime / build artefacts ----
+# rotated logs (srv_out.log.1, toolkit.log.1, ...)
+*.log.*
+# per-machine state written next to the executables
+.engine-started.json
+.manual-start-verified
+motor_config.json.tmp.*
+app.ini.tmp*
+backup/
+# release outputs (published on GitHub Releases, never committed)
+SHA256SUMS.txt
+X-Haptic-Bridge-Setup-*.exe
+X-Haptic-Bridge-Portable-*.zip
+# editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

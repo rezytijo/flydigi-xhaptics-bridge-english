@@ -21,6 +21,16 @@
 - **Packaging:** a PyInstaller spec (one bundle with 3 exes), an Inno Setup installer (Program Files, upgrade/repair, uninstaller) and a portable zip. `build.py` produces all of them along with SHA256SUMS. Third-party binaries are never bundled.
 - **Tests:** an automated pytest suite (`tests/`) for the toolkit and the bridge state machine. `run_tests.py` runs it together with all legacy suites.
 
+- **Log copy tools.** Copy Shown Logs (respects the filters and search, with a header), Save to .txt and a copy button on every line. Copy buttons also on error *Technical details*, recent events and the install/uninstall logs.
+- **New input tester.** A landscape gamepad diagram with analog trigger fill, an axes panel (stick plots, values from -1 to 1 and raw values, triggers) and B0–B15 button tiles in Gamepad API order.
+
+### Fixed
+- A USB/IP Win2 install whose program folder was deleted (registry entry and driver still present) was reported as OK. It is now detected as *files missing*, and Fix reinstalls it.
+- Duplicate USB/IP Win2 host controllers (`ROOT\USBIP_WIN2\UDE`) made every attach fail with *Multiple instances of VHCI device interface found*. Requirements now detects them and Fix removes the extra one. This also runs automatically after any Win2 install or repair, and the bridge refuses to start until it is fixed.
+- `[usbip] client error: [WinError 10054]` (the client hanging up) is shown as information instead of an error.
+- Orphaned `server.exe` / `k5_writer.exe` processes, left behind when the dashboard is force-closed, are stopped when the dashboard starts and before an upgrade. Setup no longer asks to close the *virtual device server*.
+- In the Program Files install, haptics changes can be saved without elevation.
+
 ### Changed
 - `app.py` is now the toolkit entry point. The legacy Tk panel is still available with `--legacy-panel` and is used as a fallback when WebView2 is missing.
 - `motor_config.json` writes are atomic and keep a pristine `motor_config.defaults.json` for Reset.

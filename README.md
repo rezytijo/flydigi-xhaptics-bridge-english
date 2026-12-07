@@ -19,6 +19,8 @@ Flydigi APEX 5 / APEX 6 Pro · xHaptics engine · adaptive triggers · rumble ·
 个人项目的工程存档：**逆向一个私有 USB 协议，然后用 252 条离线回归把它钉住**。
 仓库里只有我自己写的代码——不含任何厂商二进制、配置包或反编译产物，见文末[免责声明](#免责声明)。
 
+> **Just want to use it?** Download the installer from [Releases](https://github.com/rezytijo/flydigi-xhaptics-bridge-english/releases) and follow **[How to use it, step by step](#how-to-use-it-step-by-step)** (Bahasa Indonesia: [Panduan singkat](#panduan-singkat-bahasa-indonesia)).
+
 **中文** · [English](#english) · [Toolkit 2.0 (dashboard)](#x-haptic-bridge-toolkit-20-dashboard-and-easy-launcher)
 
 预编译包（Windows x64）在 [Releases](https://github.com/senxppp/flydigi-xhaptics-bridge/releases)；
@@ -27,7 +29,13 @@ Flydigi APEX 5 / APEX 6 Pro · xHaptics engine · adaptive triggers · rumble ·
 
 ## X-Haptic Bridge Toolkit 2.0: dashboard and easy launcher
 
-> **New in 2.0.** A desktop dashboard for everyday players. You never type a PowerShell command, never edit `app.ini` by hand and never change the execution policy. The bridge itself is unchanged; the toolkit wraps it.
+> **New in 2.0.** A desktop app for everyday players. You never type a PowerShell command, never edit `app.ini` by hand and never change the execution policy. The bridge itself is unchanged; the toolkit wraps it in a dashboard that installs, checks, starts and repairs everything for you.
+
+**Download:** [Releases page of this fork](https://github.com/rezytijo/flydigi-xhaptics-bridge-english/releases)
+
+- `X-Haptic-Bridge-Setup-<version>.exe`: installer (recommended).
+- `X-Haptic-Bridge-Portable-<version>.zip`: portable copy, no installation.
+- `SHA256SUMS.txt`: checksums for verifying the downloads.
 
 ![Overview](docs/screenshots/overview.png)
 
@@ -36,39 +44,86 @@ Flydigi APEX 5 / APEX 6 Pro · xHaptics engine · adaptive triggers · rumble ·
 | ![Requirements](docs/screenshots/requirements.png) | ![Fix & Install](docs/screenshots/install.png) |
 | ![Controllers](docs/screenshots/controllers.png) | ![Haptics](docs/screenshots/haptics.png) |
 
-### Getting started (players)
+### What you need
 
-1. Download **`X-Haptic-Bridge-Setup-<version>.exe`** (installs to Program Files and adds Start Menu entries) or **`X-Haptic-Bridge-Portable-<version>.zip`** (extract anywhere).
-2. Double-click **X-Haptic-Bridge.exe**. It is single-instance: launching it again brings the open window to the front.
-3. Go to **Requirements**, then **Fix All Missing Requirements**. The install wizard runs 6 steps with real progress and a cancel button:
-   - compatibility check;
-   - detection;
-   - download of **USB/IP Win2 0.9.8.1** and the **Flydigi xHaptics Engine 5.0.2.12** from their official sources, with size and SHA-256 verified;
-   - interactive vendor installers;
-   - controller selection;
-   - validation.
+- Windows 10 (1809+) or Windows 11, 64-bit, with an internet connection for the first setup.
+- An XInput controller (Xbox, DualSense via XInput, Flydigi APEX 5, …) connected over USB or Bluetooth.
+- A web browser for the one-time X-Haptics activation on Flydigi Space Station (step 6 below).
 
-   The app asks for administrator rights only for this step and for starting the bridge.
-4. Under **Controllers**, choose the physical pad. The virtual APEX 6 Pro is labelled *Virtual* and cannot be selected.
-5. On **Overview**, select **Start Bridge**. When you feel the vibration in a game, select **Yes, I feel the vibration** on *Bridge Control*.
-6. Optional: **Auto Startup** registers a sign-in task. It is only offered after step 5 has validated a manual start, and it turns itself off after 3 failed auto-starts.
+The toolkit downloads the two third-party components itself, from their official sources, and verifies them:
 
-Other pages:
+- **USB/IP Win2 0.9.8.1**
+- **Flydigi xHaptics Engine 5.0.2.12**
 
-- **Haptics:** Soft, Balanced, Strong and Custom presets, overall strength, and left/right motor gain (XInput backend). Advanced engine parameters sit in a collapsible section, with import/export/reset. Adaptive triggers are not shown as working on XInput pads, because XInput has no trigger force channel.
-- **Tools:** a grouped diagnostics report (copy or save as .txt), a live log viewer (level filters, search, Chinese log lines translated to English/Indonesian, clear with confirmation) and a live monitor.
-- **Uninstall:** selective. Shared components such as the USB/IP driver and the Flydigi Engine are never preselected, and the configuration is backed up first.
-- **Tray:** closing the window keeps the bridge running in the system tray, unless you turn that off in Settings. The tray offers Open, Start/Stop/Restart and controller status. Notifications are de-duplicated and can be turned off per type.
-- **Language:** English or Bahasa Indonesia (Settings). Theme: dark or light.
+They are never bundled in the release files.
 
-Every error shows a plain explanation, the next step to take and the technical detail, which you can expand and copy.
+### How to use it, step by step
 
-#### Execution policy, elevation and signing
+1. **Install.** Run `X-Haptic-Bridge-Setup-<version>.exe` and accept the administrator prompt.
+   - The installer puts the app in *Program Files* and creates a Start Menu entry. A desktop shortcut is optional.
+   - Portable copy instead: extract the zip anywhere and run `X-Haptic-Bridge.exe`.
+   - If Windows SmartScreen says *Windows protected your PC*, select *More info*, then *Run anyway*. The files are not code-signed; compare them with `SHA256SUMS.txt` if you want to be sure.
+2. **Open the dashboard.** Start **X-Haptic Bridge Toolkit** from the Start Menu. Only one copy runs at a time; opening it again brings the window to the front.
+3. **Fix the requirements.**
+   - Go to **Requirements**, then select **Fix All Missing Requirements**. Accept the administrator prompt.
+   - The **Fix & Install** wizard downloads and installs USB/IP Win2 and the Flydigi Engine, with progress you can follow and cancel. The vendor installers open their own windows; finish them.
+   - It also repairs broken installs, such as a USB/IP folder that was deleted or a duplicate USB/IP host controller.
+   - **Restart Windows** if the wizard asks you to.
+4. **Choose your controller.**
+   - Go to **Controllers** and select **Select as Output Device** on your physical pad. The virtual APEX 6 Pro is labelled *Virtual* and cannot be chosen.
+   - **Test Left/Right Motor** checks the rumble, and the **Input tester** shows every button, stick and trigger live.
+5. **Start the bridge.** On **Overview**, select **Start Bridge** and wait until the status says *Running*, which takes about 20 seconds. The bridge needs administrator rights; the app asks when needed.
+6. **Activate X-Haptics. This is required, once, after installing.**
+   - With the bridge running, open **<https://space_station.flydigi.com/>** in your browser, follow the page's instructions (sign in if it asks) and **activate X-Haptics** for the controller it detects.
+   - **Without this activation, the engine cannot capture background (game/system) sound, and your controller will not vibrate to audio.**
+7. **Confirm that it works.** Play music or a game. When the controller vibrates with the sound, go to **Bridge Control** and select **Yes, I feel the vibration**.
+8. **Optional: start automatically.** **Auto Startup** registers a sign-in task. It only becomes available after step 7, and it turns itself off after 3 failed automatic starts.
 
-- The launcher is a normal Windows program. It never runs `Set-ExecutionPolicy` and never passes `-ExecutionPolicy Bypass`. The few system queries it needs (scheduled task, Authenticode) run as inline `-EncodedCommand` script blocks, which the execution policy does not govern.
-- The exe runs *asInvoker*. Starting the bridge, installing components and registering the auto-start task relaunch it elevated through the normal UAC prompt.
-- Release binaries are not code-signed, so SmartScreen may show *Windows protected your PC*. Select *More info*, then *Run anyway*, or verify the file against `SHA256SUMS.txt` first. Vendor installers are checked against a pinned size and SHA-256 before they run, and an invalid Authenticode signature blocks them.
-- The portable copy can register the elevated auto-start task only after the dashboard locks its folder down so that only administrators can write to it (it asks first). An installed copy lives in Program Files, which is already protected.
+When you close the window, the bridge keeps running in the **system tray**. You can change this in Settings. The tray icon offers *Open Dashboard*, *Start / Stop / Restart* and the controller status. To quit completely, use **Exit** in the tray menu.
+
+### Everyday use
+
+| I want to… | Where |
+|---|---|
+| Turn vibration up or down | **Haptics**: presets Soft / Balanced / Strong / Custom, overall strength, left/right motor (XInput) |
+| Pause vibration without stopping the bridge | **Overview → Pause haptics**, or **Haptics → Audio haptics** switch |
+| Back up or share my settings | **Haptics → Export / Import Configuration**; **Reset to Default** restores factory values |
+| Switch theme or language (English / Bahasa Indonesia) | **Settings** |
+| See what the bridge is doing | **Tools → Logs**: filter by level, search; Chinese bridge messages show an English/Indonesian translation |
+| Send logs when asking for help | **Tools → Logs → Copy Shown Logs** (or **Save…**); every line and every error's *Technical details* also has a copy button |
+| Run a full health check | **Tools → Diagnostics → Run Full Diagnostics**, then **Copy Results** or **Export Report** |
+| Remove everything | **Uninstall**: pick components. Shared ones (USB/IP, Flydigi Engine) are never preselected; your configuration is backed up first |
+
+### Troubleshooting
+
+| Symptom | What to do |
+|---|---|
+| Bridge runs but the controller does not react to game sound | Do step 6 (activate X-Haptics on Space Station). Check that **Overview → Pause haptics** is off and the Haptics strength is not 0. |
+| *USB/IP client missing* or *Duplicate USB/IP host controller* | Select **Fix Problem** (or **Requirements → Fix All**) and accept the administrator prompt. Restart Windows if asked. |
+| *Select the physical controller* / *controller not connected* | Connect the pad, then **Controllers → Rescan Controllers → Select as Output Device**. |
+| Setup says an application is using files | Choose *Automatically close the applications*; it is the old bridge server. |
+| Anything else | **Tools → Logs → Copy Shown Logs** and include the text when you ask for help. |
+
+Every error in the app explains what happened and the next step, with the technical details (copyable) underneath.
+
+### Panduan singkat (Bahasa Indonesia)
+
+1. Unduh dan jalankan **`X-Haptic-Bridge-Setup-<versi>.exe`** dari halaman [Releases](https://github.com/rezytijo/flydigi-xhaptics-bridge-english/releases). Setujui UAC. Jika muncul SmartScreen, pilih *More info* lalu *Run anyway*.
+2. Buka **X-Haptic Bridge Toolkit**. Bahasa bisa diganti ke Indonesia di **Settings**.
+3. Buka **Requirements**, lalu pilih **Fix All Missing Requirements**. Selesaikan installer USB/IP Win2 dan Flydigi Engine, lalu restart Windows jika diminta.
+4. Di **Controllers**, pilih kontroler fisik Anda dengan **Select as Output Device**.
+5. Di **Overview**, klik **Start Bridge** dan tunggu sampai statusnya *Running*.
+6. **Wajib, sekali setelah instalasi:** saat bridge berjalan, buka **<https://space_station.flydigi.com/>**, ikuti petunjuknya (login jika diminta), lalu **aktifkan X-Haptics**. **Tanpa aktivasi ini, software tidak bisa menangkap suara latar (background sound) dan kontroler tidak akan bergetar mengikuti audio.**
+7. Putar musik atau game. Jika kontroler bergetar, buka **Bridge Control** dan klik **Yes, I feel the vibration**. Setelah itu **Auto Startup** bisa diaktifkan.
+8. Untuk mengirim log saat meminta bantuan, buka **Tools → Logs → Copy Shown Logs**.
+
+### Notes on security, elevation and signing
+
+- The launcher is a normal Windows program. It never runs `Set-ExecutionPolicy` and never passes `-ExecutionPolicy Bypass`. The few system queries it needs run as inline `-EncodedCommand` blocks, which the execution policy does not govern.
+- The exe runs *asInvoker*. Installing components, starting the bridge and registering the auto-start task relaunch it elevated through the normal UAC prompt.
+- Vendor installers are checked against a pinned size and SHA-256 before they run, and an invalid Authenticode signature blocks them.
+- The installed copy lives in Program Files, so only administrators can change its program files. Only `motor_config.json`, the haptics settings, is writable by users.
+- The portable copy locks its folder down to administrators (it asks first) before it registers the elevated auto-start task.
 
 ### Building from source (developers)
 
