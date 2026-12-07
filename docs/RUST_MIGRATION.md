@@ -47,6 +47,31 @@ One process instead of three (dashboard + server.exe + k5_writer.exe): the serve
 the writers become threads with a supervisor that restarts them on panic, so a
 crash in the UI can never stop the bridge and vice versa.
 
+## Scope decision (2026-12-07)
+
+**Ported to Rust: only the code of this project.** Third-party components stay as they are: the
+Fix & Install wizard downloads them from their official sources, and the app only runs and controls them.
+
+| Component | Owner | Rust edition |
+|---|---|---|
+| Dashboard host, tray, service, installer logic, updater (`panel_web.py`, `toolkit/`) | this project | ported (phase 4/5) |
+| Bridge server: `usbip_apex6.py`, `engine_xinput.py`, `xinput_bridge.py`, `k5_writer.py`, `trig_force.py`, `trig_rattle.py` (~4.1 k lines) | this project | **ported (phase 2/3)**, user decision: one Rust app, no Python server |
+| Hot-plug watcher, engine waveform reader (`hotplug_core.py`, `engine_wave.py`) | this project | ported (phase 4/5) |
+| Flydigi xHaptics Engine 5.0.2.12 | Flydigi | **not ported**: installed separately, started and stopped by the app |
+| USB/IP Win2 0.9.8.1 (client + driver) | vadimgrn/usbip-win2 | **not ported**: installed separately, `usbip.exe` is called by the app |
+
+Phase 2 order (each step checked against golden files produced by the Python code):
+
+1. Pure logic: 0x57 frame decode, reply frames (GetInfo, versions, 0x53 echo, 0xA1–A4), USB descriptors,
+   trigger envelopes (`trig_force`, `trig_rattle`), gains.
+2. USB/IP server: TCP 127.0.0.1:3241, device list / import, URB submit and unlink, control and interrupt
+   transfers, IN-queue releaser; same `stats.log` / `diag.log` / `srv_out.log` lines so the service,
+   keep-alive and dashboard keep working.
+3. Outputs: XInput writer (slot tracking, gains, mute), K5 writer (Windows HID API instead of hidapi),
+   input mirror.
+4. Side-by-side switch: the service can run either `server.exe` (Python) or the Rust server, so both can be
+   compared on hardware before the Python server is dropped.
+
 ## Phases and acceptance gates
 
 | Phase | Scope | Gate (must pass before the next phase) |
