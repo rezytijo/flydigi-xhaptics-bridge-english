@@ -1,0 +1,77 @@
+# X-Haptic Bridge: Rust + native UI migration plan
+
+Branch: `rust-native` (started from `feat/ui-modernization` @ 25af353).
+The Python toolkit 2.x on `feat/ui-modernization` / `main` stays the supported
+version until the Rust build passes every acceptance gate below on real hardware.
+
+## Goals
+
+| | Python 2.0.1 (today) | Rust target |
+|---|---|---|
+| Install size | 53 MB (Setup 18 MB) | < 10 MB (Setup < 5 MB) |
+| RAM, dashboard open | ~220 MB + WebView2 (several hundred MB) | < 30 MB |
+| RAM, tray only (bridge running) | ~60–100 MB (Python processes) | < 15 MB |
+| Runtime dependency | WebView2 | none (Win32 only) |
+
+## Why this is safe
+
+* **Separate branch, separate binaries.** Nothing on `feat/ui-modernization` changes. The
+  Rust build uses a new folder name during testing, so both can be installed side by side.
+* **Byte-for-byte parity tests.** The USB/IP server and the haptics pipeline are
+  ported against recorded traffic: the same input frames must produce the same
+  USB/IP replies and motor values as the Python implementation (golden files
+  generated from the Python code).
+* **Memory safety.** Rust has no buffer overflows or use-after-free in safe code. `unsafe`
+  is confined to the Win32 FFI wrappers (one module per API), reviewed separately.
+* **Same external contracts.** `app.ini`, `motor_config.json`, the settings JSON,
+  scheduled-task name, mutex name and log file names stay identical, so users can
+  switch versions without losing settings.
+
+## Architecture
+
+```
+xhaptic.exe            one process, two parts
+ ├─ ui/                native Win32 UI (immediate-mode GUI drawn with Direct2D via `egui` + `eframe/wgpu-dx12`,
+ │                     or plain Win32 controls via `windows-rs`; decided in phase 0)
+ ├─ tray/              Shell_NotifyIcon, menu, notifications
+ ├─ service/           bridge state machine (start/stop/restart, watchdogs, hot-plug)
+ ├─ usbip/             USB/IP server: virtual APEX 6 Pro (port of usbip_apex6.py)
+ ├─ haptics/           0x57 frame decode, gains, XInput writer (engine_xinput.py),
+ │                     K5 writer (k5_writer.py), input mirror (xinput_bridge.py)
+ ├─ system/            requirements scan, installer jobs, USB/IP client control,
+ │                     device names (devnames), diagnostics, logs, auto-start, updater
+ └─ ffi/               the only `unsafe` code: cfgmgr32, setupapi, xinput1_4, winmm,
+                       hub IOCTLs, ShellExecute, Task Scheduler COM
+```
+
+One process instead of three (dashboard + server.exe + k5_writer.exe): the server and
+the writers become threads with a supervisor that restarts them on panic, so a
+crash in the UI can never stop the bridge and vice versa.
+
+## Phases and acceptance gates
+
+| Phase | Scope | Gate (must pass before the next phase) |
+|---|---|---|
+| 0. Toolchain & spike | Install rustup + MSVC Build Tools; choose UI toolkit (egui vs raw Win32) with a 1-window prototype: memory, startup time, DPI, dark/light | Prototype < 30 MB RAM, < 300 ms start |
+| 1. Core library | config/settings/app.ini parsing, logs, XInput FFI, devnames, polling rate, circularity | Unit tests ported from `tests/` pass; same results on this PC as Python |
+| 2. USB/IP server | Port `usbip_apex6.py` (descriptors, URB handling, 0x57/0xA1–A4 commands, CFG_RAM, stats.log) | Golden-file parity with the Python server; Space Station sees the APEX 6 Pro; engine sends 0x57 frames |
+| 3. Haptics output | XInput writer (VID/PID slot tracking, gains, mute), K5 writer, input mirror, frame guard + hot-plug | Legacy `test_*` suites re-expressed as Rust tests; vibration verified on hardware (wired + Bluetooth) |
+| 4. Service | Bridge state machine, watchdogs, quick re-attach, ghost-node cleanup, VHCI dedupe | 2-hour soak test: no leaks, no missed re-attach |
+| 5. Native UI | Overview, Requirements, Fix & Install, Bridge, Controllers (tester, polling, circularity), Haptics, Auto Startup, Tools, Settings, Uninstall; EN/ID | Feature checklist vs Python dashboard; screenshots reviewed by the user |
+| 6. Packaging | Inno Setup (same AppId, upgrade from Python 2.x keeps settings), portable zip, in-app updater | Upgrade + uninstall tested on a clean Windows VM and on the second laptop |
+| 7. Release | `toolkit-v3.0.0` | User sign-off |
+
+## Risks
+
+* **USB/IP server port is the riskiest part** (2.3 k lines of protocol code tuned on
+  hardware). Mitigation: golden files + keeping the Python `server.exe` usable from the
+  Rust UI until phase 2 passes (the Rust UI can drive either server).
+* **UI parity**: a native UI will look simpler than the HTML dashboard (no CSS). Agree on
+  screens in phase 0/5 before building all pages.
+* **Antivirus heuristics** on new unsigned Rust binaries: same as today (not code-signed);
+  publish SHA256SUMS.
+
+## Not changing
+
+Upstream protocol behaviour, engine version pin (xHaptics Engine 5.0.2.12), USB/IP Win2 as
+the client, and the fact that third-party binaries are never bundled.
