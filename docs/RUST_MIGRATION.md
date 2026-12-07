@@ -31,8 +31,7 @@ version until the Rust build passes every acceptance gate below on real hardware
 
 ```
 xhaptic.exe            one process, two parts
- ├─ ui/                native Win32 UI (immediate-mode GUI drawn with Direct2D via `egui` + `eframe/wgpu-dx12`,
- │                     or plain Win32 controls via `windows-rs`; decided in phase 0)
+ ├─ ui/                plain Win32: native controls + GDI double-buffered drawing (decided in phase 0)
  ├─ tray/              Shell_NotifyIcon, menu, notifications
  ├─ service/           bridge state machine (start/stop/restart, watchdogs, hot-plug)
  ├─ usbip/             USB/IP server: virtual APEX 6 Pro (port of usbip_apex6.py)
@@ -60,6 +59,29 @@ crash in the UI can never stop the bridge and vice versa.
 | 5. Native UI | Overview, Requirements, Fix & Install, Bridge, Controllers (tester, polling, circularity), Haptics, Auto Startup, Tools, Settings, Uninstall; EN/ID | Feature checklist vs Python dashboard; screenshots reviewed by the user |
 | 6. Packaging | Inno Setup (same AppId, upgrade from Python 2.x keeps settings), portable zip, in-app updater | Upgrade + uninstall tested on a clean Windows VM and on the second laptop |
 | 7. Release | `toolkit-v3.0.0` | User sign-off |
+
+## Phase 0 result (2026-12-07)
+
+Same prototype (controller list, live sticks/triggers, circularity, polling rate) built twice
+and measured on the development PC (release build, LTO, `opt-level = "z"`):
+
+| | egui 0.38 + OpenGL (glow) | **Win32 + GDI** |
+|---|---|---|
+| exe size | 3.7 MB | **0.21 MB** |
+| window visible after | 178 ms | **97 ms** |
+| working set | 146 MB | **14 MB** |
+| private memory | 244 MB | **2.4 MB** |
+| CPU at 60 fps redraw | ~13 % of a core | ~5 % of a core |
+
+egui's memory is almost entirely the GPU's OpenGL driver, so it fails the gate.
+**Decision: plain Win32 + GDI.** Native buttons, lists and edits, with custom-drawn panels
+(sticks, plots, pipeline) in a dark/light theme. Next UI work: dark title bar (DWM),
+sidebar navigation, per-page layout, EN/ID strings, and redraw only when the input changes
+(to bring idle CPU close to 0).
+
+Core library so far (`rust/xh-core`): XInput FFI (state, CapabilitiesEx ids, vibration),
+controller names (`compose`, same results as Python), polling rate and circularity, with
+unit tests mirroring `tests/test_controller_tools.py`.
 
 ## Risks
 
