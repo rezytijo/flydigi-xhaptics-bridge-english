@@ -56,9 +56,34 @@ crash in the UI can never stop the bridge and vice versa.
 | 2. USB/IP server | Port `usbip_apex6.py` (descriptors, URB handling, 0x57/0xA1–A4 commands, CFG_RAM, stats.log) | Golden-file parity with the Python server; Space Station sees the APEX 6 Pro; engine sends 0x57 frames |
 | 3. Haptics output | XInput writer (VID/PID slot tracking, gains, mute), K5 writer, input mirror, frame guard + hot-plug | Legacy `test_*` suites re-expressed as Rust tests; vibration verified on hardware (wired + Bluetooth) |
 | 4. Service | Bridge state machine, watchdogs, quick re-attach, ghost-node cleanup, VHCI dedupe | 2-hour soak test: no leaks, no missed re-attach |
-| 5. Native UI | Overview, Requirements, Fix & Install, Bridge, Controllers (tester, polling, circularity), Haptics, Auto Startup, Tools, Settings, Uninstall; EN/ID | Feature checklist vs Python dashboard; screenshots reviewed by the user |
+| 5. API parity | Port every panel_web.py API the dashboard calls (64) to Rust | Every page works with the Rust backend; screenshots reviewed by the user |
 | 6. Packaging | Inno Setup (same AppId, upgrade from Python 2.x keeps settings), portable zip, in-app updater | Upgrade + uninstall tested on a clean Windows VM and on the second laptop |
 | 7. Release | `toolkit-v3.0.0` | User sign-off |
+
+## Decision update (2026-12-07): option A, Rust backend + existing HTML UI
+
+The user preferred the look of the current dashboard. A native GDI UI looked too plain, so
+the **ui/ folder is kept unchanged** and hosted by Rust in WebView2 (`wry` + `tao` + `tray-icon`).
+
+* `window.pywebview.api` is provided by a shim. Each call goes over IPC to `api::dispatch`
+  on a worker thread, with the same names, arguments and JSON as panel_web.py.
+* **WebView2 exists only while the window is open.** Close (X) hides the window to the tray and
+  drops the WebView; reopening (tray or a second launch) recreates it.
+* Priority: a **fast and reliable bridge start** in the Rust service (phase 4 moves
+  before the UI pages, since the UI already exists).
+
+Measured on the development PC (release build):
+
+| | window open | in the tray |
+|---|---|---|
+| host process | 22.5 MB | 24 MB working set, **4.3 MB private** |
+| incl. WebView2 | ~350–430 MB (7 processes) | **no WebView2 processes** |
+| exe | 0.67 MB | |
+| window visible after | 158 ms | |
+
+API status: app_info, settings, overview (bridge part pending), controllers (scan, live,
+motor test, polling rate, circularity), open_url, sound settings, window/exit. Every other
+call answers "not available yet in the Rust preview build".
 
 ## Phase 0 result (2026-12-07)
 

@@ -5,6 +5,7 @@
 pub mod ffi;
 pub mod gamepad;
 pub mod names;
+pub mod settings;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const VIRTUAL_ID: (u16, u16) = (0x37D7, 0x2502);
