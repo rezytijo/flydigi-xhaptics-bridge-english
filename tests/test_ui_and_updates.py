@@ -155,3 +155,39 @@ def test_refresh_controller_updates_stale_badge(monkeypatch):
 def test_unselected_controller_still_blocks():
     row = requirements.check_controller({"output_backend": "xinput", "xinput_index": -1})
     assert row["status"] == "missing"
+
+
+# --------------------------------------------------------------------- regressions (2nd laptop report)
+def test_hidden_attribute_wins_over_component_display():
+    """.badge / .btn set display, which overrode [hidden]: an empty red dot stayed
+    next to Requirements and the update badge/button were always visible."""
+    css = open(os.path.join(UI, "style.css"), encoding="utf-8").read().replace(" ", "")
+    assert "[hidden]{display:none!important}" in css
+
+
+def test_local_newer_than_cloud_is_not_an_update():
+    rels = [_rel("toolkit-v2.0.0", assets=[("X-Haptic-Bridge-Setup-2.0.0.exe", 1), ("SHA256SUMS.txt", 1)])]
+    info = updater.check(lambda url: json.dumps(rels).encode())
+    assert info["latest"] == "2.0.0" and info["available"] is False and info["newer_local"] is True
+
+
+def _stages(verdict, age, running=True, muted=False, connected=True, uptime=60):
+    import panel_web
+    s = {"state": "running" if running else "stopped", "backend": "xinput", "virtual_ok": True, "uptime_s": uptime}
+    return panel_web.pipeline_stages(s, {"verdict": verdict, "age_s": age}, True, running, muted, 1, connected)
+
+
+def test_silent_engine_is_no_audio_not_a_backend_problem():
+    for verdict, age in (("idle", 5), ("idle", 300), ("ok", 300), ("", None)):
+        stages, hint = _stages(verdict, age)
+        st = {x["id"]: x["status"] for x in stages}
+        assert st["audio"] == "idle" and st["backend"] == "ok", (verdict, age, st)
+        assert hint == "no_sound"
+    stages, hint = _stages("ok", 3)
+    assert {x["id"]: x["status"] for x in stages}["audio"] == "active" and hint is None
+    assert _stages("idle", 5, uptime=5)[1] is None            # still settling
+    assert _stages("idle", 5, muted=True)[1] is None
+    st = {x["id"]: x["status"] for x in _stages("write_fail", 2)[0]}
+    assert st["backend"] == "warn"
+    st = {x["id"]: x["status"] for x in _stages("ok", 2, connected=False)[0]}
+    assert st["backend"] == "warn"

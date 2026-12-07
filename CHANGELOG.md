@@ -14,6 +14,9 @@
 - **The window did not appear when the app was opened.** *Start minimized* also hid the window when you opened the app yourself. It now applies only to automatic launches (Auto Startup at sign-in). Opening the app yourself always shows the window.
 - **A permanent warning on Requirements.** The badge kept the result of the first scan, so a controller that was off at that moment stayed a warning for the whole session. The controller row is now re-checked live. A controller that is simply off or asleep is shown as *Info* instead of a warning, and turns OK as soon as you switch it on.
 
+- **A red dot next to Requirements and an "update available" badge that never went away.** Badges and buttons ignored the `hidden` attribute, so an empty red badge, the green Settings badge and the *Download and Install* button were always visible. The update check itself was correct. Settings now also says when the installed version is newer than the latest release.
+- **"No audio" and an orange "Check" on XInput Backend.** When the Flydigi Engine hears no sound it stops sending frames, and the dashboard then blamed the output backend. *XInput Backend* is now flagged only when writes fail or the controller is gone. After about 25 s of *No audio*, the Overview shows what to check on that computer: X-Haptics activation (needed once per computer), the Windows default output device, mute or exclusive mode, and restarting the bridge. It has buttons for Space Station and Windows Sound settings.
+
 ### Added
 - **In-app updates from GitHub.** Go to **Settings → Updates**.
   - The app checks this project's releases at startup and every 12 hours (you can turn this off) and shows a badge and a notification when a new version exists.

@@ -268,7 +268,7 @@ function renderOverview(ov) {
     card('power', t('ov.c_bridge'), bridgeKind(st) === 'accent' ? 'warn' : bridgeKind(st), bridgeLabel(st), st === 'running' ? t('ov.uptime', { up: fmtDur(b.uptime_s) }) : (b.step || '')) +
     card('cpu', t('ov.c_engine'), engOn ? 'ok' : (rq.engine && rq.engine.status !== 'ok' ? 'bad' : ''), engOn ? t('common.running') : (rq.engine && rq.engine.status !== 'ok' ? t('status.' + rq.engine.status) : t('common.not_running')), rq.engine ? rq.engine.installed : '') +
     card('usb', t('ov.c_driver'), drv ? ({ ok: 'ok', warning: 'warn' }[drv.status] || 'bad') : '', drv ? (drv.status === 'ok' ? t('common.active') : t('status.' + drv.status)) : '—', b.virtual_ok ? t('ov.virtual_on') : t('ov.virtual_off')) +
-    card('gamepad', t('ov.c_ctrl'), ov.controller.connected ? 'ok' : (ov.controller.slot < 0 ? 'warn' : 'bad'), ov.controller.slot < 0 ? t('ctrl.not_selected') : (ov.controller.connected ? t('common.connected') : t('common.disconnected')), ov.controller.slot >= 0 ? t('ctrl.slot', { n: ov.controller.slot }) : t('ov.choose_ctrl'));
+    card('gamepad', t('ov.c_ctrl'), ov.controller.connected ? 'ok' : (!ov.controller.selected ? 'warn' : ''), !ov.controller.selected ? t('ctrl.not_selected') : (ov.controller.connected ? t('common.connected') : t('ctrl.off')), ov.controller.connected ? t('ctrl.slot', { n: ov.controller.slot }) : (ov.controller.selected ? t('ctrl.turn_on') : t('ov.choose_ctrl')));
 
   const SI = { audio: 'audio', engine: 'cpu', virtual: 'usb', backend: 'layers', controller: 'gamepad' };
   $('#ov-pipeline').innerHTML = ov.stages.map((s, i) => {
@@ -278,7 +278,19 @@ function renderOverview(ov) {
     return (i ? `<span class="arrow" aria-hidden="true">${icon('arrow')}</span>` : '') +
       `<div class="stage ${k}" role="listitem"><div class="st-top">${icon(SI[s.id])}<span>${esc(label)}</span></div>${chip(k || 'off', stTxt)}</div>`;
   }).join('');
+  const hint = ov.audio_hint === 'no_sound';
+  if (hint !== XH.audioHintShown) {
+    XH.audioHintShown = hint;
+    $('#ov-audio-hint').innerHTML = hint ? `<div class="alert warn" style="margin-top:14px">${icon('audio')}<div class="a-body"><b>${esc(t('ov.nosound_t'))}</b><p>${esc(t('ov.nosound_p'))}</p>
+      <ol class="hint-list"><li>${esc(t('ov.nosound_1'))}</li><li>${esc(t('ov.nosound_2'))}</li><li>${esc(t('ov.nosound_3'))}</li><li>${esc(t('ov.nosound_4'))}</li></ol>
+      <div class="actions"><button class="btn sm primary" data-open-ss>${icon('arrow')}<span>${esc(t('ss.open'))}</span></button><button class="btn sm" data-sound-settings>${icon('audio')}<span>${esc(t('ov.nosound_sound'))}</span></button><button class="btn sm" data-nav="bridge">${icon('rotate')}<span>${esc(t('nav.bridge'))}</span></button></div></div></div>` : '';
+  }
 }
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-open-ss]')) call('open_url', 'https://space_station.flydigi.com/');
+  else if (e.target.closest('[data-sound-settings]')) call('open_sound_settings');
+  else { const n = e.target.closest('[data-nav]'); if (n && n.closest('#ov-audio-hint')) go(n.dataset.nav); }
+});
 
 async function pollOverview() {
   const ov = await call('overview');
@@ -1021,6 +1033,7 @@ function renderUpdate(u) {
   else if (st === 'failed') { ck = 'bad'; ct = t('up.failed'); }
   else if (i.error) { ck = 'warn'; ct = t('up.check_failed'); }
   else if (i.available) { ck = 'ok'; ct = t('up.available', { v: i.latest }); }
+  else if (i.latest && i.newer_local) { ck = 'ok'; ct = t('up.newer'); }
   else if (i.latest) { ck = 'ok'; ct = t('up.latest'); }
   $('#up-chip').outerHTML = `<span id="up-chip">${chip(ck, ct)}</span>`;
   $('#up-kv').innerHTML = `<dt>${esc(t('up.current'))}</dt><dd>${esc((XH.info || {}).version || '')}</dd><dt>${esc(t('up.latest_v'))}</dt><dd>${esc(i.latest || '—')}${i.checked_at ? ` <small class="muted">(${esc(t('up.checked_at', { at: i.checked_at }))})</small>` : ''}</dd>`;

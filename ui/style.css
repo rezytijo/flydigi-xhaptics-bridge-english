@@ -1,3 +1,4 @@
+[hidden]{display:none!important}
 /* X-Haptic Bridge Toolkit — dashboard styles
    Palette from the product spec; dark is the default theme. */
 :root{
@@ -385,3 +386,5 @@ input[type=search]{width:100%}
 .log-line .lcopy svg{width:14px;height:14px}
 @media (hover:none){.log-line .lcopy{opacity:1}}
 .tech-actions{padding:0 12px 12px}
+
+.hint-list{margin:6px 0 10px 18px;padding:0;display:grid;gap:4px}

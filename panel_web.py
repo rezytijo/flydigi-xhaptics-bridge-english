@@ -217,6 +217,10 @@ class Api:
         winapi.open_path(url)
         return _ok()
 
+    def open_sound_settings(self):
+        winapi.open_path("ms-settings:sound")
+        return _ok()
+
     # ------------------------------------------------------------- updates
     def _update_badge(self):
         info = self._updater.snapshot().get("info") or {}
@@ -326,17 +330,8 @@ class Api:
         frames = s.get("frames") or {}
         engine_on = bool(s.get("engine_pids"))
         running = s.get("state") == "running"
-        audio = "active" if frames.get("verdict") == "ok" and (frames.get("age_s") or 99) < 30 else \
-            ("idle" if running and frames.get("verdict") == "idle" else ("muted" if os.path.exists(MUTE) else "off"))
-        stages = [
-            {"id": "audio", "status": audio if running else "off"},
-            {"id": "engine", "status": "ok" if engine_on else "off"},
-            {"id": "virtual", "status": "ok" if s.get("virtual_ok") else ("warn" if running else "off")},
-            {"id": "backend", "status": ("ok" if running and (frames.get("age_s") or 99) < 30 else ("warn" if running else "off")),
-             "detail": s.get("backend")},
-            {"id": "controller", "status": "ok" if ctrl.get("connected") else ("warn" if slot in (0, 1, 2, 3) else "off"),
-             "detail": slot},
-        ]
+        stages, audio_hint = pipeline_stages(s, frames, engine_on, running, os.path.exists(MUTE),
+                                             slot, bool(ctrl.get("connected")))
         if s.get("state") in ("starting", "stopping"):
             primary = s["state"]
         elif running:
@@ -349,6 +344,7 @@ class Api:
             primary = "start"
         return {
             "bridge": s, "primary": primary, "stages": stages, "muted": os.path.exists(MUTE),
+            "audio_hint": audio_hint,
             "requirements": {"ready": rdata.get("ready"), "blocking": rdata.get("blocking"),
                              "warnings": rdata.get("warnings"), "busy": req.get("busy"),
                              "reboot_required": rdata.get("reboot_required"),
@@ -899,6 +895,44 @@ def _dark_titlebar(title, timeout=8.0, dark=True):
         except Exception:
             pass
     threading.Thread(target=work, daemon=True).start()
+
+
+def pipeline_stages(s, frames, engine_on, running, muted, slot, connected):
+    """Overview pipeline. stats.log is only written while the engine produces
+    frames, so a stale file means the engine hears no sound (the engine suspends
+    output on silence). That is an *audio* condition: the output backend itself
+    is only flagged when writes actually fail or the controller is gone.
+    Returns (stages, audio_hint)."""
+    age = frames.get("age_s")
+    fresh = age is not None and age < 30
+    verdict = frames.get("verdict") or ""
+    if not running:
+        audio = "off"
+    elif muted:
+        audio = "muted"
+    elif verdict == "ok" and fresh:
+        audio = "active"
+    else:
+        audio = "idle"                    # zero frames, or no frames at all
+    if not running:
+        backend = "off"
+    elif verdict in ("write_fail",) and fresh:
+        backend = "warn"
+    elif s.get("backend") == "xinput" and not connected:
+        backend = "warn"
+    else:
+        backend = "ok"
+    stages = [
+        {"id": "audio", "status": audio},
+        {"id": "engine", "status": "ok" if engine_on else ("warn" if running else "off")},
+        {"id": "virtual", "status": "ok" if s.get("virtual_ok") else ("warn" if running else "off")},
+        {"id": "backend", "status": backend, "detail": s.get("backend")},
+        {"id": "controller", "status": "ok" if connected else ("warn" if slot in (0, 1, 2, 3) or running else "off"),
+         "detail": slot},
+    ]
+    # Explain "No audio" once the bridge has had time to settle.
+    hint = running and audio == "idle" and (s.get("uptime_s") or 0) >= 25
+    return stages, ("no_sound" if hint else None)
 
 
 def _start_setup(path, args):

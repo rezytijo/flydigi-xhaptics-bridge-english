@@ -92,7 +92,8 @@ def check(fetch=_get):
             out["error"] = "No toolkit release found"
             return out
         latest = ".".join(str(x) for x in parse_version(rel["tag_name"]))
-        out.update(latest=latest, available=is_newer(latest), url=rel.get("html_url") or RELEASES_PAGE,
+        out.update(latest=latest, available=is_newer(latest), newer_local=is_newer(VERSION, latest),
+                   url=rel.get("html_url") or RELEASES_PAGE,
                    notes=(rel.get("body") or "")[:4000], published=rel.get("published_at"))
         setup = _asset(rel, r"^X-Haptic-Bridge-Setup-[\d.]+\.exe$")
         sums = _asset(rel, r"^SHA256SUMS\.txt$")

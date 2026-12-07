@@ -100,7 +100,7 @@ When you close the window, the bridge keeps running in the **system tray**. You 
 
 | Symptom | What to do |
 |---|---|
-| Bridge runs but the controller does not react to game sound | Do step 6 (activate X-Haptics on Space Station). Check that **Overview → Pause haptics** is off and the Haptics strength is not 0. |
+| Bridge runs but the controller does not react to game sound (Overview shows *No audio*) | Do step 6 (activate X-Haptics on Space Station) **on every computer** you install on. Play sound through the Windows **default** output device, then restart the bridge. Check that **Overview → Pause haptics** is off and the Haptics strength is not 0. |
 | *USB/IP client missing* or *Duplicate USB/IP host controller* | Select **Fix Problem** (or **Requirements → Fix All**) and accept the administrator prompt. Restart Windows if asked. |
 | *Select the physical controller* / *controller not connected* | Connect the pad, then **Controllers → Rescan Controllers → Select as Output Device**. |
 | Nothing appears when I open the app | The app may already be running in the tray: open it again, or use the tray icon → *Open Dashboard*. 2.0.1 always shows the window when you open it yourself. |
