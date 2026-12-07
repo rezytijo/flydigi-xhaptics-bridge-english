@@ -105,6 +105,7 @@ extern "system" {
     fn SetEvent(h: *mut std::ffi::c_void) -> i32;
     fn WaitForSingleObject(h: *mut std::ffi::c_void, ms: u32) -> u32;
     fn GetLastError() -> u32;
+    fn CloseHandle(h: *mut std::ffi::c_void) -> i32;
 }
 
 /// One instance per user session. A second launch signals the first one to show its
@@ -112,10 +113,21 @@ extern "system" {
 fn single_instance(proxy_slot: &std::sync::Arc<std::sync::Mutex<Option<EventLoopProxy<UserEvent>>>>) -> bool {
     let name = xh_core::ffi::wide(r"Local\xhaptic-rust-preview");
     let ev_name = xh_core::ffi::wide(r"Local\xhaptic-rust-preview-show");
+    // After "Restart as administrator" the old instance may still be exiting: wait for it.
+    let wait_old = std::env::args().any(|a| a == "--elevated");
     // SAFETY: valid NUL-terminated names; handles are kept for the process lifetime.
     unsafe {
-        let h = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
-        let first = !h.is_null() && GetLastError() != 183; // ERROR_ALREADY_EXISTS
+        let mut h = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
+        let mut first = !h.is_null() && GetLastError() != 183; // ERROR_ALREADY_EXISTS
+        let t0 = std::time::Instant::now();
+        while !first && wait_old && t0.elapsed() < std::time::Duration::from_secs(15) {
+            if !h.is_null() {
+                CloseHandle(h);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            h = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
+            first = !h.is_null() && GetLastError() != 183;
+        }
         let ev = CreateEventW(std::ptr::null_mut(), 0, 0, ev_name.as_ptr());
         if !first {
             if !ev.is_null() {
@@ -134,6 +146,15 @@ fn single_instance(proxy_slot: &std::sync::Arc<std::sync::Mutex<Option<EventLoop
         });
         true
     }
+}
+
+/// Stops the bridge (it needs the event loop to stay responsive), then exits.
+fn exit_after_stop(proxy: &EventLoopProxy<UserEvent>) {
+    let p = proxy.clone();
+    std::thread::spawn(move || {
+        api::shutdown();
+        let _ = p.send_event(UserEvent::Main(api::MainAction::Exit));
+    });
 }
 
 fn main() {
@@ -201,13 +222,19 @@ fn main() {
         match event {
             Event::NewEvents(StartCause::Init) => {
                 tray = tray_builder.take().and_then(|b| b.build().ok()); // tray must be created after the loop starts
+                let auto = std::env::args().any(|a| a == "--start")
+                    || xh_core::settings::load()["start_bridge_on_launch"].as_bool().unwrap_or(false);
+                if auto && xh_core::win::is_admin() {
+                    api::service().start("manual");
+                }
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 if xh_core::settings::load()["close_to_tray"].as_bool().unwrap_or(true) && tray.is_some() {
                     window.set_visible(false);
                     webview = None; // frees WebView2 while the app sits in the tray
                 } else {
-                    *control_flow = ControlFlow::Exit;
+                    window.set_visible(false);
+                    exit_after_stop(&proxy);
                 }
             }
             Event::UserEvent(UserEvent::Reply(id, json)) => {
@@ -228,7 +255,8 @@ fn main() {
                 if e.id == open_id {
                     show(&mut webview, &mut web_ctx);
                 } else if e.id == exit_id {
-                    *control_flow = ControlFlow::Exit;
+                    window.set_visible(false);
+                    exit_after_stop(&proxy);
                 }
             }
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {

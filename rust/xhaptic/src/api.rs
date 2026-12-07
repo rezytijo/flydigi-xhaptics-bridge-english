@@ -4,8 +4,9 @@
 
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
-use xh_core::{ffi, gamepad, names, settings};
+use std::sync::{Arc, Mutex, OnceLock};
+use xh_core::bridge::{self, Service, State};
+use xh_core::{ffi, gamepad, names, settings, win};
 
 pub const APP_NAME: &str = "X-Haptic Bridge Toolkit";
 
@@ -39,6 +40,24 @@ pub fn ctx() -> &'static Ctx {
     })
 }
 
+/// The bridge service (one per process).
+pub fn service() -> &'static Arc<Service> {
+    static S: OnceLock<Arc<Service>> = OnceLock::new();
+    S.get_or_init(|| Service::new(&ctx().app_dir))
+}
+
+/// Folder with app.ini, motor_config.json and the bridge logs.
+fn bdir() -> &'static std::path::Path {
+    &service().layout.dir
+}
+
+/// Stops the bridge before the app exits (same as the Python dashboard).
+pub fn shutdown() {
+    if matches!(service().state(), State::Running | State::Starting) {
+        service().stop(true, true);
+    }
+}
+
 fn ok(message: &str) -> Value {
     json!({"ok": true, "message": message})
 }
@@ -48,23 +67,41 @@ fn not_yet(name: &str) -> Value {
 }
 
 fn is_admin() -> bool {
-    #[link(name = "shell32")]
-    extern "system" {
-        fn IsUserAnAdmin() -> i32;
-    }
-    // SAFETY: no arguments, returns BOOL.
-    unsafe { IsUserAnAdmin() != 0 }
+    win::is_admin()
 }
 
-fn shell_open(target: &str) -> bool {
+fn shell_exec(verb: &str, target: &str, params: &str) -> bool {
     #[link(name = "shell32")]
     extern "system" {
         fn ShellExecuteW(h: *mut std::ffi::c_void, op: *const u16, file: *const u16, params: *const u16,
                          dir: *const u16, show: i32) -> isize;
     }
-    let (op, file) = (ffi::wide("open"), ffi::wide(target));
-    // SAFETY: valid NUL-terminated UTF-16 strings; null params/dir are allowed.
-    unsafe { ShellExecuteW(std::ptr::null_mut(), op.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) > 32 }
+    let (op, file, par) = (ffi::wide(verb), ffi::wide(target), ffi::wide(params));
+    // SAFETY: valid NUL-terminated UTF-16 strings; a null directory is allowed.
+    unsafe { ShellExecuteW(std::ptr::null_mut(), op.as_ptr(), file.as_ptr(), par.as_ptr(), std::ptr::null(), 1) > 32 }
+}
+
+fn shell_open(target: &str) -> bool {
+    shell_exec("open", target, "")
+}
+
+/// Restarts this app elevated (UAC); the new instance waits for this one to exit.
+fn relaunch_admin(page: &str, then: &str) -> (Value, Option<MainAction>) {
+    if is_admin() {
+        return (ok("Already running as administrator"), None);
+    }
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    let mut params = "--elevated".to_string();
+    if !page.is_empty() && page.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        params += &format!(" --page {page}");
+    }
+    if then == "start" {
+        params += " --start";
+    }
+    if !shell_exec("runas", &exe, &params) {
+        return (json!({"ok": false, "message": "The administrator request was cancelled."}), None);
+    }
+    (ok("Restarting as administrator…"), Some(MainAction::Exit))
 }
 
 const ALLOWED_URLS: &[&str] = &[
@@ -101,45 +138,12 @@ fn subtype(code: u8) -> &'static str {
     }
 }
 
-fn parse_hex(v: &Value) -> Option<u16> {
-    v.as_str().and_then(|s| u16::from_str_radix(s, 16).ok()).or_else(|| v.as_u64().map(|n| n as u16)).filter(|n| *n != 0)
-}
-
-/// Slot the bridge drives: follows the chosen pad's VID/PID, never the virtual APEX 6 Pro
-/// (same rules as toolkit/xinput.py effective_slot / pick_slot).
 fn effective_slot(cfg: &Value) -> i64 {
-    let want = cfg.get("xinput_index").and_then(Value::as_i64).unwrap_or(-1);
-    let want_id = match (cfg.get("xinput_vid").and_then(parse_hex), cfg.get("xinput_pid").and_then(parse_hex)) {
-        (Some(v), Some(p)) => Some((v, p)),
-        _ => None,
-    };
-    if want < 0 && want_id.is_none() {
-        return -1;
-    }
-    let present: Vec<(u32, Option<(u16, u16)>)> = (0..4)
-        .filter(|s| ffi::xinput_state(*s).is_some())
-        .map(|s| (s, ffi::xinput_ids(s).map(|(v, p, _)| (v, p))))
-        .collect();
-    let cands: Vec<&(u32, Option<(u16, u16)>)> = present.iter().filter(|(_, id)| *id != Some(xh_core::VIRTUAL_ID)).collect();
-    let known = cands.iter().any(|(_, id)| id.is_some());
-    if let (Some(wid), true) = (want_id, known) {
-        let hits: Vec<u32> = cands.iter().filter(|(_, id)| *id == Some(wid)).map(|(s, _)| *s).collect();
-        return if hits.contains(&(want as u32)) { want } else { hits.first().map(|s| *s as i64).unwrap_or(-1) };
-    }
-    if want >= 0 {
-        if cands.iter().any(|(s, _)| *s as i64 == want) {
-            return want;
-        }
-        if present.iter().any(|(s, _)| *s as i64 == want) || cands.len() == 1 {
-            return cands.first().map(|(s, _)| *s as i64).unwrap_or(-1);
-        }
-        return -1;
-    }
-    cands.first().map(|(s, _)| *s as i64).unwrap_or(-1)
+    xh_core::effective_slot(cfg)
 }
 
 fn controllers_scan() -> Value {
-    let cfg = settings::load_cfg(&ctx().app_dir);
+    let cfg = settings::load_cfg(bdir());
     let sel = effective_slot(&cfg);
     let pads: Vec<Value> = (0..4u32)
         .map(|slot| {
@@ -171,7 +175,7 @@ fn controllers_scan() -> Value {
         .collect();
     json!({"available": ffi::xinput_dll().is_some(), "dll": ffi::xinput_dll().unwrap_or(""), "controllers": pads,
            "selected": sel, "backend": cfg.get("output_backend").and_then(Value::as_str).unwrap_or("k5").to_lowercase(),
-           "bridge_running": false})
+           "bridge_running": service().state() == State::Running})
 }
 
 fn circularity(action: &str, slot: i64) -> Value {
@@ -205,27 +209,94 @@ fn circularity(action: &str, slot: i64) -> Value {
 
 // ------------------------------------------------------------------ overview
 fn overview() -> Value {
-    let cfg = settings::load_cfg(&ctx().app_dir);
+    let svc = service();
+    let snap = svc.snapshot(false);
+    let cfg = settings::load_cfg(bdir());
     let slot = effective_slot(&cfg);
     let connected = slot >= 0 && ffi::xinput_state(slot as u32).is_some();
-    let selected = cfg.get("xinput_index").and_then(Value::as_i64).unwrap_or(-1) >= 0
-        || cfg.get("xinput_vid").and_then(parse_hex).is_some();
-    let backend = cfg.get("output_backend").and_then(Value::as_str).unwrap_or("k5").to_lowercase();
+    let state = snap["state"].as_str().unwrap_or("stopped").to_string();
+    let running = state == "running";
+    let muted = svc.muted();
+    let engine_on = snap["engine_pids"].as_array().map(|a| !a.is_empty()).unwrap_or(false);
+    let (stages, hint) = bridge::pipeline_stages(&snap, engine_on, running, muted, slot, connected);
+    let primary = match state.as_str() {
+        "starting" | "stopping" => state.as_str(),
+        "running" => "stop",
+        _ => "start",
+    };
     json!({
-        "bridge": {"state": "stopped", "step": "", "uptime_s": 0, "backend": backend, "engine_pids": [],
-                   "virtual_ok": false, "frames": {}, "events": [], "error": null},
-        "primary": "start",
-        "stages": [
-            {"id": "audio", "status": "off"}, {"id": "engine", "status": "off"}, {"id": "virtual", "status": "off"},
-            {"id": "backend", "status": "off", "detail": backend},
-            {"id": "controller", "status": if connected { "ok" } else if selected { "warn" } else { "off" }, "detail": slot}
-        ],
-        "muted": false, "audio_hint": null,
+        "bridge": snap, "primary": primary, "stages": stages, "muted": muted, "audio_hint": hint,
         "requirements": {"ready": null, "blocking": 0, "warnings": 0, "busy": false},
-        "controller": {"slot": slot, "connected": connected, "selected": selected},
-        "admin": is_admin(), "verified": false,
+        "controller": {"slot": slot, "connected": connected, "selected": xh_core::controller_chosen(&cfg)},
+        "admin": is_admin(), "verified": verified_path().is_file(),
         "update": {"available": false, "latest": null}
     })
+}
+
+fn verified_path() -> std::path::PathBuf {
+    bdir().join(".manual-start-verified")
+}
+
+fn reply((ok, message): (bool, String)) -> Value {
+    json!({"ok": ok, "message": message})
+}
+
+fn controller_select(slot: i64) -> Value {
+    if !(-1..4).contains(&slot) {
+        return json!({"ok": false, "message": "XInput slot must be 0-3"});
+    }
+    let mut patch = json!({"xinput_index": slot, "xinput_vid": "", "xinput_pid": ""});
+    if slot >= 0 {
+        if let Some((v, p, _)) = ffi::xinput_ids(slot as u32) {
+            if (v, p) == xh_core::VIRTUAL_ID {
+                return json!({"ok": false, "message":
+                    "That slot is the bridge's own virtual APEX 6 Pro; choose the physical controller"});
+            }
+            patch["xinput_vid"] = json!(format!("{v:04X}"));
+            patch["xinput_pid"] = json!(format!("{p:04X}"));
+        }
+    }
+    patch["output_backend"] = json!("xinput");
+    match settings::set_cfg_keys(bdir(), &patch) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(verified_path());
+            json!({"ok": true, "restart_needed": false, "message": format!(
+                "Output controller set to slot {slot}. The bridge follows this controller even if its slot number changes.")})
+        }
+        Err(e) => json!({"ok": false, "message": e.to_string(), "error": bridge::friendly(&e.to_string(), "settings")}),
+    }
+}
+
+fn set_mute(on: bool) -> Value {
+    let flag = bdir().join("mute.flag");
+    let r = if on {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        std::fs::write(&flag, secs.to_string())
+    } else if flag.exists() {
+        std::fs::remove_file(&flag)
+    } else {
+        Ok(())
+    };
+    match r {
+        Ok(()) if on => ok("Haptics paused: audio keeps playing without vibration"),
+        Ok(()) => ok("Haptics resumed"),
+        Err(e) => json!({"ok": false, "message": e.to_string(), "error": bridge::friendly(&e.to_string(), "mute")}),
+    }
+}
+
+fn confirm_working(works: bool) -> Value {
+    if !works {
+        let _ = std::fs::remove_file(verified_path());
+        return ok("Validation cleared. Open Diagnostics for troubleshooting.");
+    }
+    let s = service().snapshot(true);
+    if s["state"] != "running" || s["virtual_ok"] != true {
+        return json!({"ok": false, "message": "Start the bridge and play some audio first."});
+    }
+    match std::fs::write(verified_path(), win::local_time().replace(' ', "T")) {
+        Ok(()) => ok("Manual validation recorded. Automatic startup can now be enabled."),
+        Err(e) => json!({"ok": false, "message": e.to_string()}),
+    }
 }
 
 // ------------------------------------------------------------------ dispatch
@@ -238,7 +309,9 @@ pub fn dispatch(name: &str, args: &[Value]) -> (Value, Option<MainAction>) {
             "name": APP_NAME, "subtitle": "Universal Audio Haptics for XInput Controllers",
             "version": format!("{} (Rust preview)", xh_core::VERSION), "admin": is_admin(), "frozen": true,
             "installed": false, "app_dir": ctx().app_dir.display().to_string(), "settings": settings::load(),
-            "page": start_page(), "issues": ["Rust preview: Controllers and Settings are live; the bridge service is being ported."]
+            "page": start_page(), "issues": [format!("Rust preview: Overview, Bridge Control, Controllers and Settings are live. Bridge server: {}",
+                               if service().layout.server_file.as_os_str().is_empty() { "not found (install X-Haptic Bridge Toolkit 2.x)".to_string() }
+                               else { service().layout.server_file.display().to_string() })]
         }),
         "settings_get" => settings::load(),
         "settings_set" => match settings::update(args.first().unwrap_or(&Value::Null)) {
@@ -246,6 +319,19 @@ pub fn dispatch(name: &str, args: &[Value]) -> (Value, Option<MainAction>) {
             Err(e) => json!({"ok": false, "message": e.to_string()}),
         },
         "overview" => overview(),
+        "bridge_start" => reply(service().start("manual")),
+        "bridge_stop" => reply(service().stop(false, false)),
+        "bridge_restart" => reply(service().restart()),
+        "bridge_reload" => reply(service().reload()),
+        "bridge_status" => {
+            let mut s = service().snapshot(false);
+            s["verified"] = json!(verified_path().is_file());
+            s
+        }
+        "confirm_working" => confirm_working(args.first().and_then(Value::as_bool).unwrap_or(false)),
+        "set_mute" => set_mute(args.first().and_then(Value::as_bool).unwrap_or(false)),
+        "controller_select" => controller_select(arg_i(0, -1)),
+        "relaunch_admin" => return relaunch_admin(&arg_s(0), &arg_s(1)),
         "controllers_scan" => controllers_scan(),
         "controllers_live" => json!((0..4).map(state_dict).collect::<Vec<_>>()),
         "controller_test" => {
@@ -270,7 +356,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> (Value, Option<MainAction>) {
             }
         }
         "circularity" => circularity(&arg_s(0), arg_i(1, -1)),
-        "mirror_get" => json!({"on": settings::load_cfg(&ctx().app_dir).get("input_bridge").and_then(Value::as_i64).unwrap_or(0) != 0}),
+        "mirror_get" => json!({"on": settings::load_cfg(bdir()).get("input_bridge").and_then(Value::as_i64).unwrap_or(0) != 0}),
         "open_url" => {
             let u = arg_s(0);
             if ALLOWED_URLS.iter().any(|a| u.starts_with(a)) && shell_open(&u) { ok("") } else { json!({"ok": false, "message": "Blocked link"}) }
@@ -279,7 +365,10 @@ pub fn dispatch(name: &str, args: &[Value]) -> (Value, Option<MainAction>) {
         "update_status" => json!({"state": "idle", "progress": 0, "error": null, "info": null, "file": false}),
         "window_hide" => return (ok(""), Some(MainAction::HideWindow)),
         "window_minimize" => return (ok(""), Some(MainAction::MinimizeWindow)),
-        "app_exit" => return (ok("Exiting…"), Some(MainAction::Exit)),
+        "app_exit" => {
+            shutdown();
+            return (ok("Exiting…"), Some(MainAction::Exit));
+        }
         _ => not_yet(name),
     };
     (v, None)

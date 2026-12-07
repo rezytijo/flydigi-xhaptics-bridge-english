@@ -81,9 +81,40 @@ Measured on the development PC (release build):
 | exe | 0.67 MB | |
 | window visible after | 158 ms | |
 
-API status: app_info, settings, overview (bridge part pending), controllers (scan, live,
-motor test, polling rate, circularity), open_url, sound settings, window/exit. Every other
-call answers "not available yet in the Rust preview build".
+API status: app_info, settings, overview (live bridge pipeline), bridge_start/stop/restart/status/reload,
+confirm_working, set_mute, controller_select, relaunch_admin (UAC, `--elevated --start`), controllers (scan,
+live, motor test, polling rate, circularity), open_url, sound settings, window/exit (exit stops the bridge
+first). Every other call answers "not available yet in the Rust preview build".
+
+## Phase 4 (bridge service), first part (2026-12-07)
+
+`rust/xh-core/src/bridge.rs` ports toolkit/bridge.py, including the same preflight checks, the same
+"detach only our own USB/IP port" rule, engine ownership and cleanup after a failed start.
+Until the USB/IP server itself is ported (phase 2), it drives the existing server: `server.exe` next to
+the app, or the one of the installed Python toolkit (found through its uninstall key). The bridge folder
+(app.ini, motor_config.json, logs) is that server's folder, so both versions share one configuration.
+
+Start-time changes (each one keeps the Python behaviour as its fallback):
+
+| Step | Python 2.0.x | Rust |
+|---|---|---|
+| wait for the server listener | poll every 0.5 s | poll every 50 ms |
+| remove ghost device nodes | one `pnputil` process per node | in-process `CM_Uninstall_DevNode` (pnputil as fallback) |
+| settle before attach | always 1 s | only when something was detached or removed |
+| engine device discovery | fixed 12 s | ends when the engine's route-sync (`0x53 REQ`) appears in diag.log; 12 s stays the upper bound |
+| verify the virtual device | poll every 0.5 s | poll every 100 ms |
+| keep-alive right after start | could re-attach 2 s after start because of an old stats.log | 25 s grace period |
+
+Logs from this PC (Python 2.0.1, engine already running): the engine sent its first `0x53` **1 s** after
+the first attach, but the Python start waited the full 12 s. Expected gain: about 10 s per start when the
+engine is already running.
+
+Server processes run in a Windows job object, so Stop ends the server and its writer process together.
+Service events go to `%LOCALAPPDATA%\X-Haptic-Bridge\xhaptic.log`. To try the service without the dashboard:
+`cargo run --release -p xh-core --example bridge_probe -- cycle` (elevated prompt; run it from the repository root).
+
+Still to port in phase 4: hot-plug reload (hotplug_core.py), auto-start task, tray notifications, ghost-device
+cleanup and requirements on the dashboard pages.
 
 ## Phase 0 result (2026-12-07)
 

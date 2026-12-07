@@ -4,9 +4,11 @@ This branch (`rust-native`) holds the **Rust** codebase of X-Haptic Bridge. It i
 Python toolkit, which lives on branch
 [`feat/ui-modernization`](https://github.com/rezytijo/flydigi-xhaptics-bridge-english/tree/feat/ui-modernization).
 
-> **Status: preview.** The dashboard, tray and Controllers page run on Rust. The bridge service,
-> the USB/IP server and the haptics pipeline are still being ported. **For everyday use, install
-> the Python release (Setup 2.0.x)** until this edition reaches feature parity. The plan and
+> **Status: preview.** The dashboard, tray, Controllers page and the bridge service
+> (Start / Stop / Restart, keep-alive, engine watchdog) run on Rust. The USB/IP server and the haptics
+> pipeline are still being ported, so the service drives the `server.exe` of an installed
+> X-Haptic Bridge Toolkit 2.x. **For everyday use, install the Python release (Setup 2.0.x)** until
+> this edition reaches feature parity. The plan and
 > acceptance gates are in [`docs/RUST_MIGRATION.md`](docs/RUST_MIGRATION.md).
 
 ## Why Rust
@@ -24,7 +26,8 @@ the window is open.
 
 ```
 rust/
-  xh-core/     core library: XInput FFI, controller names, polling rate, circularity, settings
+  xh-core/     core library: XInput FFI, controller names, polling rate, circularity, settings,
+               bridge service (bridge.rs), USB/IP client, engine control, keep-alive, Win32 helpers
   xhaptic/     the app: window + WebView2 (wry/tao), tray, single instance, API bridge (api.rs)
 ui/            dashboard (HTML/JS/CSS), shared with the Python edition
 assets/        icons
@@ -49,6 +52,16 @@ target\release\xhaptic.exe            :: --page controllers  opens a page, --tra
 ```
 
 Set `XHAPTIC_DEBUG=1` to enable the WebView developer tools.
+
+Bridge service without the dashboard (from an **elevated** prompt, repository root):
+
+```bat
+rust\target\release\examples\bridge_probe.exe          :: status
+rust\target\release\examples\bridge_probe.exe cycle    :: start, report each step with timings, stop
+```
+
+Build it with `cargo build --release -p xh-core --example bridge_probe`. Starting the bridge needs
+administrator rights; the dashboard offers *Restart as Administrator* when needed.
 
 ## License
 
