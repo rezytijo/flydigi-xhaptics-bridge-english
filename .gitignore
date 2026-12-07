@@ -57,3 +57,28 @@ X-Haptic-Bridge-Portable-*.zip
 .idea/
 Thumbs.db
 desktop.ini
+
+# ---- Python tooling caches ----
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+*.py[cod]
+.tox/
+# ---- temporary / backup files ----
+*.tmp
+*.bak
+*.orig
+*.rej
+*.swp
+~$*
+.DS_Store
+# ---- local secrets and agent state (never commit) ----
+.env
+.env.*
+.claude/settings.local.json
+graphify-out/
+# ---- the Rust codebase lives on branch rust-native ----
+/rust/
