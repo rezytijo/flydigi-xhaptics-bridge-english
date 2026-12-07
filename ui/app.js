@@ -1237,12 +1237,7 @@ function bindAll() {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
     applyTheme(next); await saveSetting({ theme: next });
   });
-  $('#btn-min').addEventListener('click', () => call('window_minimize'));
-  $('#btn-close').addEventListener('click', async () => {
-    if (XH.settings && XH.settings.close_to_tray) return call('window_hide');
-    const ok = await confirmDlg(t('exit.title'), `<p>${esc(t('exit.body'))}</p>`, t('exit.ok'), 'danger', 'power');
-    if (ok) call('app_exit');
-  });
+  // Minimize / close use the native Windows title bar: X hides to the tray (Settings > Window and tray).
   window.addEventListener('resize', () => { if (XH.tab === 'monitor') sizeMon(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { pollOverview(); if (PAGE_ENTER[XH.page] && XH.page !== 'overview') PAGE_ENTER[XH.page](); } });
   document.addEventListener('contextmenu', (e) => { if (!e.target.closest('input,pre,.log-view,.log-box')) e.preventDefault(); });

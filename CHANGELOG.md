@@ -17,6 +17,9 @@
 - **A red dot next to Requirements and an "update available" badge that never went away.** Badges and buttons ignored the `hidden` attribute, so an empty red badge, the green Settings badge and the *Download and Install* button were always visible. The update check itself was correct. Settings now also says when the installed version is newer than the latest release.
 - **"No audio" and an orange "Check" on XInput Backend.** When the Flydigi Engine hears no sound it stops sending frames, and the dashboard then blamed the output backend. *XInput Backend* is now flagged only when writes fail or the controller is gone. After about 25 s of *No audio*, the Overview shows what to check on that computer: X-Haptics activation (needed once per computer), the Windows default output device, mute or exclusive mode, and restarting the bridge. It has buttons for Space Station and Windows Sound settings.
 
+### Changed
+- The dashboard's own minimize and close buttons are removed. Use the normal Windows title bar: **X** keeps the app running in the tray (default; see Settings → Window and tray), and **Exit** in the tray menu quits completely.
+
 ### Added
 - **In-app updates from GitHub.** Go to **Settings → Updates**.
   - The app checks this project's releases at startup and every 12 hours (you can turn this off) and shows a badge and a notification when a new version exists.
