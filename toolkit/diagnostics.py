@@ -85,6 +85,14 @@ def run_full(bridge_snapshot=None):
         rep["Controllers"].append(_item("XInput", "no controller connected (%s)" % (xinput.dll_name() or "XInput unavailable"),
                                         "warning"))
     from_req("Controllers", "controller")
+    try:
+        from .bridge import ghost_virtual_nodes
+        n = len(ghost_virtual_nodes())
+        rep["Controllers"].append(_item("Unused virtual APEX 6 Pro entries", "%d (Windows keeps one set per bridge session; "
+                                        "Tools > Clean Up Unused Devices removes them)" % n if n else "0",
+                                        "warning" if n > 60 else "info"))
+    except Exception:
+        pass
     for ok, msg in config.validate():
         rep["Configuration"].append(_item("Check", msg, "ok" if ok else "error"))
     rep["Configuration"] += [

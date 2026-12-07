@@ -21,6 +21,18 @@ from . import autostart, config, engine, errors, logs, paths, translate, usbip, 
 
 STOPPED, STARTING, RUNNING, STOPPING, ERROR = "stopped", "starting", "running", "stopping", "error"
 VIRTUAL_ID = "VID_37D7&PID_2502"
+
+
+def ghost_virtual_nodes():
+    """Disconnected device nodes of the virtual APEX 6 Pro, children first."""
+    present = set(i.upper() for i in winapi.present_device_ids())
+    ghosts = [i for i in winapi.present_device_ids(present_only=False)
+              if VIRTUAL_ID in i.upper() and i.upper() not in present]
+
+    def depth(i):  # HID/interface children before the composite parent
+        u = i.upper()
+        return 0 if u.startswith("HID\\") else (1 if ("&MI_" in u or "&IG_" in u) else 2)
+    return sorted(ghosts, key=depth)
 SRV_LOG_LIMIT = 100 * 1024 * 1024
 
 
@@ -167,10 +179,27 @@ class BridgeService(object):
             self.note("Detached USB/IP port %d%s" % (port, "" if ok else " (%s)" % out[:120]))
         self.attach_port = None
 
-    def remove_stale_node(self):
-        rc, out = winapi.run_hidden(["pnputil", "/remove-device", "USB\\" + VIRTUAL_ID], timeout=30)
-        if rc not in (0,) and "not" not in out.lower():
-            self.note("Removing stale virtual device node: exit %s" % rc, "warning")
+    def remove_stale_node(self, limit=None):
+        """Remove disconnected ("ghost") device nodes of the virtual APEX 6 Pro.
+
+        The server gives the virtual device a new random serial on every start
+        (deliberate upstream: a fixed identity makes the engine try to restore the
+        previous session, which always fails). Windows therefore keeps ~9 leftover
+        nodes (composite, Xbox 360 controller, HID, ...) per bridge session. Only
+        NON-present nodes are touched; the attached device is never removed."""
+        try:
+            ghosts = ghost_virtual_nodes()
+        except Exception:
+            return 0
+        if limit:
+            ghosts = ghosts[:limit]
+        removed = 0
+        for inst in ghosts:
+            rc, _ = winapi.run_hidden(["pnputil", "/remove-device", inst], timeout=30)
+            removed += rc == 0
+        if ghosts:
+            self.note("Removed %d of %d unused virtual APEX 6 Pro device entries" % (removed, len(ghosts)))
+        return removed
 
     def attach(self):
         c = self.client()
@@ -188,7 +217,7 @@ class BridgeService(object):
         """Device quick re-attach: detach -> remove stale node -> attach."""
         with self.chain_lock:
             self.detach()
-            self.remove_stale_node()
+            self.remove_stale_node(limit=12)  # bounded: keep re-attach fast
             time.sleep(1)
             return self.attach()
 

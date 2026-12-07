@@ -622,6 +622,17 @@ class Api:
         except Exception as e:
             return _fail(e)
 
+    def cleanup_ghost_devices(self):
+        """Remove disconnected device entries of the virtual APEX 6 Pro (admin)."""
+        from toolkit.bridge import ghost_virtual_nodes
+        n = len(ghost_virtual_nodes())
+        if not n:
+            return _ok("No unused virtual device entries found.")
+        if not winapi.is_admin():
+            return {"ok": False, "message": "Administrator rights are required.", "needs_admin": True}
+        removed = self._service.remove_stale_node() if self._service else 0
+        return _ok("Removed %d of %d unused virtual APEX 6 Pro device entries." % (removed, n))
+
     def open_log_folder(self):
         winapi.open_path(paths.app_dir())
         return _ok()

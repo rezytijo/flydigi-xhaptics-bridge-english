@@ -208,7 +208,7 @@
         <div class="card" style="margin-top:14px" id="ct-ss">
           <div class="card-head"><h3><svg class="i"><use href="#i-gamepad"/></svg><span data-i18n="ss.title">Flydigi Space Station (virtual APEX 6 Pro)</span></h3>
             <button class="btn sm" id="ss-open"><svg class="i"><use href="#i-arrow"/></svg><span data-i18n="ss.open">Open Space Station</span></button></div>
-          <p class="small muted" data-i18n="ss.help">Space Station sees the bridge as an APEX 6 Pro. Activate X-Haptics there once. Every bridge start/restart or controller reconnect re-attaches the virtual APEX 6 Pro, and the page then shows it as Disconnected: refresh the page (F5) to reconnect.</p>
+          <p class="small muted" data-i18n="ss.help">Space Station sees the bridge as an APEX 6 Pro. Activate X-Haptics there once. Every bridge start/restart or controller reconnect re-attaches the virtual APEX 6 Pro, and the page then shows it as Disconnected: refresh the page (F5). If it stays disconnected, use the page's connect button and choose the APEX 6 again (each bridge session uses a new device serial).</p>
           <div class="toggle" style="margin-top:12px">
             <div class="t-txt"><b data-i18n="ss.mirror">Mirror my controller to the virtual APEX 6 Pro</b><small data-i18n="ss.mirror_help">Your buttons, sticks and triggers appear on the APEX 6 Pro, so Space Station's input tests react to your controller. Games may then see two controllers with the same input; turn this off if a game misbehaves.</small></div>
             <button class="sw" role="switch" id="ct-mirror" aria-checked="false" aria-labelledby="ct-mirror-lbl"><span class="sr-only" id="ct-mirror-lbl">Mirror controller input</span></button>
@@ -325,6 +325,7 @@
             <button class="btn primary" id="dg-run"><svg class="i"><use href="#i-shield"/></svg><span data-i18n="dg.run">Run Full Diagnostics</span></button>
             <button class="btn" id="dg-copy"><svg class="i"><use href="#i-copy"/></svg><span data-i18n="dg.copy">Copy Results</span></button>
             <button class="btn" id="dg-export"><svg class="i"><use href="#i-download"/></svg><span data-i18n="dg.export">Export Report</span></button>
+            <button class="btn" id="dg-ghosts" title="Remove disconnected device entries left by previous bridge sessions"><svg class="i"><use href="#i-trash"/></svg><span data-i18n="dg.ghosts">Clean Up Unused Devices</span></button>
             <button class="btn" id="dg-folder"><svg class="i"><use href="#i-folder"/></svg><span data-i18n="dg.folder">Open Log Folder</span></button>
           </div>
           <div id="dg-summary"></div>

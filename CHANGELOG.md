@@ -8,6 +8,8 @@
   - Existing slot-only selections are upgraded automatically the next time the dashboard starts.
 - **Space Station shows the APEX 6 Pro as Disconnected after a restart or reconnect.** The page keeps a handle to the previous virtual device. The dashboard now reminds you to refresh the page (F5) whenever the bridge enters Running, and the Controllers page explains this.
 
+- **Unused virtual-device entries piled up in Windows.** The virtual APEX 6 Pro gets a new random serial on every bridge start (deliberate upstream: it makes the engine start a clean session), so Windows kept about 9 hidden device nodes per session. The existing clean-up never worked because it passed an invalid device ID. Disconnected nodes of the virtual device (37D7:2502 only, never the attached one) are now removed on Stop and, a few at a time, during re-attach. **Tools → Diagnostics → Clean Up Unused Devices** removes them all, and Diagnostics shows the count.
+
 ### Added
 - **Controllers → Flydigi Space Station card.** It has an *Open Space Station* button and a **Mirror my controller to the virtual APEX 6 Pro** switch (the `input_bridge` option, now switchable while the bridge runs). With it on, your buttons, sticks and triggers appear on the APEX 6 Pro, so Space Station's input tests react to your controller.
 

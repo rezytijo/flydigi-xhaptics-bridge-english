@@ -103,8 +103,9 @@ When you close the window, the bridge keeps running in the **system tray**. You 
 | *USB/IP client missing* or *Duplicate USB/IP host controller* | Select **Fix Problem** (or **Requirements → Fix All**) and accept the administrator prompt. Restart Windows if asked. |
 | *Select the physical controller* / *controller not connected* | Connect the pad, then **Controllers → Rescan Controllers → Select as Output Device**. |
 | Setup says an application is using files | Choose *Automatically close the applications*; it is the old bridge server. |
-| Space Station shows the APEX 6 Pro as *Disconnected* after a bridge restart or controller reconnect | Normal: the virtual APEX 6 Pro was re-attached. **Refresh the Space Station page (F5)**; the dashboard reminds you whenever the bridge starts. |
+| Space Station shows the APEX 6 Pro as *Disconnected* after a bridge restart or controller reconnect | Normal: the virtual APEX 6 Pro was re-attached. **Refresh the Space Station page (F5)**; the dashboard reminds you whenever the bridge starts. If it stays disconnected, use the page's connect button and pick the APEX 6 again: every bridge session gets a new device serial, by design, so the engine starts a clean session. |
 | Rumble goes to the wrong device after a restart | Fixed in 2.0.1: the bridge follows your controller by VID/PID, never the virtual APEX 6 Pro. On older versions, select your controller again on **Controllers**. |
+| Device Manager shows many hidden *Flydigi APEX 6* / *Xbox 360 Controller* entries | Leftovers of earlier bridge sessions (one set per session, because of the new serial). The bridge removes them on Stop and during re-attach; **Tools → Diagnostics → Clean Up Unused Devices** removes all of them at once. |
 | Space Station's input test does not react to my controller | Turn on **Controllers → Mirror my controller to the virtual APEX 6 Pro**. Turn it off again if a game sees two controllers. |
 | Anything else | **Tools → Logs → Copy Shown Logs** and include the text when you ask for help. |
 

@@ -1121,6 +1121,13 @@ function bindAll() {
   $('#dg-copy').addEventListener('click', async () => result(await call('diagnostics_copy')));
   $('#dg-export').addEventListener('click', async () => { const r = await call('diagnostics_export'); if (r.message !== 'Cancelled') result(r); });
   $('#dg-folder').addEventListener('click', () => call('open_log_folder'));
+  $('#dg-ghosts').addEventListener('click', async () => {
+    const b = $('#dg-ghosts'); b.disabled = true;
+    const r = await call('cleanup_ghost_devices');
+    b.disabled = false;
+    if (r && r.needs_admin) return needAdmin('tools');
+    result(r);
+  });
   $$('#lg-levels button').forEach((b) => b.addEventListener('click', () => { b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')); renderLogs(); }));
   $('#lg-search').addEventListener('input', renderLogs);
   $('#ss-open').addEventListener('click', () => call('open_url', 'https://space_station.flydigi.com/'));

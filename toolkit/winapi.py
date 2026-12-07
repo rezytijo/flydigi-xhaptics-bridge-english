@@ -231,13 +231,14 @@ CM_GETIDLIST_FILTER_ENUMERATOR = 0x1
 CM_GETIDLIST_FILTER_PRESENT = 0x100
 
 
-def present_device_ids(enumerator=None):
-    """Instance IDs of present devices (optionally for one enumerator, e.g. 'USB')."""
+def present_device_ids(enumerator=None, present_only=True):
+    """Instance IDs of present devices (optionally for one enumerator, e.g. 'USB').
+    present_only=False also returns disconnected ("ghost") device nodes."""
     if not IS_WIN:
         return []
     try:
         cm = ctypes.WinDLL("cfgmgr32")
-        flags = CM_GETIDLIST_FILTER_PRESENT | (CM_GETIDLIST_FILTER_ENUMERATOR if enumerator else 0)
+        flags = (CM_GETIDLIST_FILTER_PRESENT if present_only else 0) |             (CM_GETIDLIST_FILTER_ENUMERATOR if enumerator else 0)
         ln = wintypes.ULONG(0)
         if cm.CM_Get_Device_ID_List_SizeW(ctypes.byref(ln), enumerator, flags) != 0 or not ln.value:
             return []

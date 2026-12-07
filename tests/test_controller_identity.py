@@ -94,3 +94,24 @@ def test_mirror_uses_configured_identity(monkeypatch):
     cfg = {"xinput_vid": "045E", "xinput_pid": "028E"}
     assert xinput_bridge._identity_slot(lambda k, d=None: cfg.get(k, d)) == 1
     assert xinput_bridge._identity_slot(lambda k, d=None: d) is None     # no identity -> fingerprint scan
+
+
+def test_ghost_nodes_only_disconnected_virtual_children_first(monkeypatch):
+    from toolkit import bridge
+    bs = chr(92)
+    live = "USB" + bs + "VID_37D7&PID_2502" + bs + "APEX6_9999"
+    old_parent = "USB" + bs + "VID_37D7&PID_2502" + bs + "APEX6_1382"
+    old_iface = "USB" + bs + "VID_37D7&PID_2502&MI_00" + bs + "3&1&0&0000"
+    old_hid = "HID" + bs + "VID_37D7&PID_2502&MI_01" + bs + "4&2&0&0000"
+    other = "USB" + bs + "VID_045E&PID_028E" + bs + "1"
+
+    def ids(enumerator=None, present_only=True):
+        return [live, other] if present_only else [old_parent, live, old_iface, other, old_hid]
+    monkeypatch.setattr(bridge.winapi, "present_device_ids", ids)
+    assert bridge.ghost_virtual_nodes() == [old_hid, old_iface, old_parent]
+
+    removed = []
+    monkeypatch.setattr(bridge.winapi, "run_hidden", lambda cmd, timeout=0: removed.append(cmd[-1]) or (0, ""))
+    svc = bridge.BridgeService()
+    assert svc.remove_stale_node(limit=2) == 2 and removed == [old_hid, old_iface]
+    assert live not in removed and other not in removed
