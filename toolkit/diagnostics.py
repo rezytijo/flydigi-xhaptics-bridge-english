@@ -75,10 +75,7 @@ def run_full(bridge_snapshot=None):
     rep["Flydigi Engine"].append(_item("Process", ", ".join("pid %d" % p for p in pids) or "not running",
                                        "ok" if pids else "info"))
     cfg = config.load_cfg()[0] or {}
-    try:
-        sel = int(cfg.get("xinput_index", -1))
-    except (TypeError, ValueError):
-        sel = -1
+    sel = xinput.effective_slot(cfg)
     for c in xinput.scan(measure_rate=False, selected=sel):
         if c.get("connected"):
             rep["Controllers"].append(_item("Slot %d" % c["slot"], "%s%s%s" % (

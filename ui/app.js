@@ -279,6 +279,11 @@ function renderOverview(ov) {
 async function pollOverview() {
   const ov = await call('overview');
   if (!ov || !ov.bridge) return;
+  // Space Station keeps a handle to the previous (re-attached) virtual APEX 6 Pro:
+  // remind the user to refresh it whenever the bridge (re)enters Running.
+  const st = ov.bridge.state;
+  if (st === 'running' && XH.lastBridgeState && XH.lastBridgeState !== 'running') toast(t('ss.refresh_toast'), 'info', 9000);
+  XH.lastBridgeState = st;
   XH.ov = ov;
   renderHeader(ov);
   if (XH.page === 'overview') renderOverview(ov);
@@ -612,7 +617,12 @@ function renderLive(states) {
     if (s.slot === testerSlot) renderTester(s);
   }
 }
+async function loadMirror() {
+  const r = await call('mirror_get');
+  if (r) $('#ct-mirror').setAttribute('aria-checked', String(!!r.on));
+}
 PAGE_ENTER.controllers = () => {
+  loadMirror();
   if (!$('#gp-wrap .gp svg')) buildGamepad();
   scanControllers();
   every('live', 50, async () => { const s = await call('controllers_live'); if (Array.isArray(s)) renderLive(s); });
@@ -1113,6 +1123,15 @@ function bindAll() {
   $('#dg-folder').addEventListener('click', () => call('open_log_folder'));
   $$('#lg-levels button').forEach((b) => b.addEventListener('click', () => { b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')); renderLogs(); }));
   $('#lg-search').addEventListener('input', renderLogs);
+  $('#ss-open').addEventListener('click', () => call('open_url', 'https://space_station.flydigi.com/'));
+  $('#ct-mirror').addEventListener('click', async () => {
+    const b = $('#ct-mirror');
+    const on = b.getAttribute('aria-checked') !== 'true';
+    b.disabled = true;
+    const r = await call('mirror_set', on);
+    b.disabled = false;
+    if (result(r)) b.setAttribute('aria-checked', String(on));
+  });
   $('#lg-copy').addEventListener('click', () => { const r = shownLogText(); if (!r.rows.length) return toast(t('lg.empty'), 'warn'); copyText(r.text, t('lg.copied_n', { n: r.rows.length })); });
   $('#lg-save').addEventListener('click', async () => {
     const r = shownLogText(); if (!r.rows.length) return toast(t('lg.empty'), 'warn');

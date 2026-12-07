@@ -125,6 +125,12 @@ def main(argv=None):
         SERVICE.cleanup_orphans()
     except Exception as e:
         log_error("orphan cleanup failed", e)
+    try:
+        ident = config.remember_identity()
+        if ident:
+            note("Output controller is now tracked by identity %s (slot numbers may change)" % ident)
+    except Exception as e:
+        log_error("controller identity migration failed", e)
     prefs = settings.load()
 
     if args.autostart:

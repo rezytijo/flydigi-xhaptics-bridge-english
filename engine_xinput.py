@@ -101,6 +101,86 @@ else:
 ERROR_DEVICE_NOT_CONNECTED = 1167
 
 
+# ---- 身份识别（X-Haptic Bridge Toolkit 2.0）---------------------------------
+# 我们自己的虚拟 APEX 6 Pro（37D7:2502）在 Windows 里同样是一个 XInput 槽位。
+# 桥重启 / 手柄重连后槽位顺序会变（虚拟设备可能占到 slot 0），按固定索引写
+# 就会把震动写进虚拟设备。所以按 VID/PID 认物理手柄，并且永远排除虚拟设备。
+# VID/PID 来自 xinput1_4 的未公开导出 XInputGetCapabilitiesEx（序号 108）。
+VIRTUAL_ID = (0x37D7, 0x2502)
+
+
+class _XCAPS(ctypes.Structure):
+    _fields_ = [("Type", ctypes.c_ubyte), ("SubType", ctypes.c_ubyte), ("Flags", ctypes.c_ushort),
+                ("Gamepad", XINPUT_GAMEPAD), ("Vibration", XINPUT_VIBRATION)]
+
+
+class _XCAPSEX(ctypes.Structure):
+    _fields_ = [("Capabilities", _XCAPS), ("VendorId", ctypes.c_ushort), ("ProductId", ctypes.c_ushort),
+                ("ProductVersion", ctypes.c_ushort), ("unk1", ctypes.c_ushort), ("unk2", ctypes.c_ulong)]
+
+
+_CAPEX = None
+if _XI is not None and _XI_NAME == "xinput1_4":
+    try:
+        _CAPEX = _XI[108]
+        _CAPEX.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(_XCAPSEX)]
+        _CAPEX.restype = ctypes.c_uint
+    except (AttributeError, OSError):
+        _CAPEX = None
+
+
+def slot_identity(i):
+    """(vid, pid) of a connected slot, or None when unknown."""
+    if _CAPEX is None:
+        return None
+    c = _XCAPSEX()
+    try:
+        if _CAPEX(1, i, 0, ctypes.byref(c)) == 0 and c.VendorId:
+            return (int(c.VendorId), int(c.ProductId))
+    except Exception:
+        pass
+    return None
+
+
+def parse_id(vid, pid):
+    """cfg xinput_vid / xinput_pid ("045E" / 0x045E / 1118) -> (vid, pid) or None."""
+    def one(v):
+        if v in (None, "", 0):
+            return None
+        if isinstance(v, str):
+            return int(v, 16)
+        return int(v)
+    try:
+        a, b = one(vid), one(pid)
+    except (TypeError, ValueError):
+        return None
+    return (a, b) if a and b is not None else None
+
+
+def pick_slot(present, want, want_id=None):
+    """Choose the physical output slot.
+
+    present: {slot: (vid, pid) or None} for connected slots.
+    want: configured xinput_index (0..3, -1 = auto). want_id: configured (vid, pid) or None.
+    The virtual APEX 6 Pro is never chosen. Returns a slot or None."""
+    cands = [s for s in sorted(present) if present[s] != VIRTUAL_ID]
+    known = any(present[s] is not None for s in cands)
+    if want_id and known:
+        hits = [s for s in cands if present[s] == want_id]
+        if hits:
+            return want if want in hits else hits[0]
+        return None                      # the chosen controller is offline
+    if want is not None and want >= 0:
+        if want in cands:
+            return want
+        if want in present or len(cands) == 1:
+            # the configured index now holds the virtual device (or the only
+            # physical pad moved): follow the physical pad
+            return cands[0] if cands else None
+        return None
+    return cands[0] if cands else None
+
+
 def _scale_255_to_65535(v):
     """0..255 → 0..65535（255×257=65535，整比无舍入误差）。"""
     v = 0 if v < 0 else (255 if v > 255 else int(v))
@@ -294,7 +374,11 @@ class XInputBackend(object):
             return
         if (low, high) == self._dev_level:
             return                     # 电平保持：设备已在该电平，免写（不计数）
-        slot = self._slot if self._slot is not None else max(0, self._slot_cfg())
+        slot = self._slot
+        if slot is None:               # 探测前：退回配置槽位，但绝不写进我们自己的虚拟设备
+            slot = max(0, self._slot_cfg())
+            if slot_identity(slot) == VIRTUAL_ID:
+                slot = 4               # 非法索引 → 写失败计数，等探测锁定物理手柄
         # Per-motor intensity (X-Haptic Bridge Toolkit 2.0): xi_left_gain /
         # xi_right_gain in percent, 100 = unchanged. Applied only at the device
         # write so dedup/keep-alive/probe semantics stay byte-identical.
@@ -383,15 +467,12 @@ class XInputBackend(object):
             return
         want = self._slot_cfg()
         st = XINPUT_STATE()
-        found = None
-        if want >= 0:
-            if _GET_STATE(want, ctypes.byref(st)) == 0:
-                found = want
-        else:                       # -1 = 自动：0..3 第一个在线槽位
-            for i in range(4):
-                if _GET_STATE(i, ctypes.byref(st)) == 0:
-                    found = i
-                    break
+        present = {}
+        for i in range(4):
+            if _GET_STATE(i, ctypes.byref(st)) == 0:
+                present[i] = slot_identity(i)
+        want_id = parse_id(self._cfg_get("xinput_vid", None), self._cfg_get("xinput_pid", None))
+        found = pick_slot(present, want, want_id)
         if found is not None and not self._connected:
             self._connected = True
             self._slot = found

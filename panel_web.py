@@ -271,11 +271,7 @@ class Api:
             self.requirements_scan()
         rdata = req.get("data") or {}
         cfg = config.load_cfg()[0] or {}
-        slot = cfg.get("xinput_index", -1)
-        try:
-            slot = int(slot)
-        except Exception:
-            slot = -1
+        slot = xinput.effective_slot(cfg)
         ctrl = xinput.state_dict(slot) if slot in (0, 1, 2, 3) else {"connected": False}
         self._watch_controller(slot, ctrl.get("connected"))
         frames = s.get("frames") or {}
@@ -414,11 +410,7 @@ class Api:
     # ---------------------------------------------------------- controllers
     def controllers_scan(self):
         cfg = config.load_cfg()[0] or {}
-        sel = cfg.get("xinput_index", -1)
-        try:
-            sel = int(sel)
-        except Exception:
-            sel = -1
+        sel = xinput.effective_slot(cfg)
         return {"available": xinput.available(), "dll": xinput.dll_name(),
                 "controllers": xinput.scan(measure_rate=True, selected=sel), "selected": sel,
                 "backend": str(cfg.get("output_backend", "k5")).lower(),
@@ -432,6 +424,19 @@ class Api:
         ok, msg = xinput.vibrate(int(slot), lvl[0], lvl[1], 600)
         return {"ok": ok, "message": msg + (". Confirm that you felt the vibration." if ok else "")}
 
+    def mirror_get(self):
+        cfg = config.load_cfg()[0] or {}
+        return {"on": bool(cfg.get("input_bridge", 0))}
+
+    def mirror_set(self, on):
+        """Mirror the chosen physical controller's input into the virtual APEX 6 Pro
+        (input_bridge, hot-reloaded by the server)."""
+        try:
+            config.set_keys({"input_bridge": 1 if on else 0})
+        except Exception as e:
+            return _fail(e)
+        return _ok("Controller input is mirrored to the virtual APEX 6 Pro" if on else "Input mirroring is off")
+
     def controller_select(self, slot):
         try:
             config.set_slot(int(slot))
@@ -441,8 +446,8 @@ class Api:
         except Exception as e:
             return _fail(e)
         running = self._service.state == "running"
-        return _ok("Output controller set to slot %d.%s" % (int(slot), " Restart the bridge to apply." if running else ""),
-                   restart_needed=running)
+        return _ok("Output controller set to slot %d. The bridge follows this controller even if its slot "
+                   "number changes." % int(slot), restart_needed=False)
 
     # ------------------------------------------------------------- haptics
     def haptics_get(self):

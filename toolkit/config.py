@@ -35,7 +35,7 @@ PRESETS = {
 }
 
 # Keys that describe the machine rather than the feel; preserved on import/reset.
-MACHINE_KEYS = ("output_backend", "xinput_index", "engine_wave")
+MACHINE_KEYS = ("output_backend", "xinput_index", "xinput_vid", "xinput_pid", "engine_wave")
 
 
 def ini_path():
@@ -249,7 +249,41 @@ def set_slot(slot):
     slot = int(slot)
     if slot not in (-1, 0, 1, 2, 3):
         raise ValueError("XInput slot must be 0-3")
-    return set_keys({"xinput_index": slot})
+    patch = {"xinput_index": slot, "xinput_vid": "", "xinput_pid": ""}
+    if slot >= 0:
+        # Remember WHICH controller was chosen: slot numbers change when the bridge
+        # restarts or a pad reconnects (the virtual APEX 6 Pro is an XInput slot too).
+        from . import xinput
+        ident = xinput.identify(slot)
+        if ident.get("ids_reliable"):
+            if (ident["vid"], ident["pid"]) == xinput.VIRTUAL_ID:
+                raise ValueError("That slot is the bridge's own virtual APEX 6 Pro; choose the physical controller")
+            patch.update(xinput_vid="%04X" % ident["vid"], xinput_pid="%04X" % ident["pid"])
+    return set_keys(patch)
+
+
+def remember_identity():
+    """Upgrade a slot-only selection (xinput_index) to an identity selection by
+    recording the VID/PID of the physical controller it currently resolves to.
+    Returns the recorded "VID:PID" or None. Safe to call at every start."""
+    cfg, _ = load_cfg()
+    if not cfg or str(cfg.get("output_backend", "")).lower() != "xinput":
+        return None
+    from . import xinput
+    if xinput.parse_id(cfg.get("xinput_vid"), cfg.get("xinput_pid")):
+        return None
+    try:
+        if int(cfg.get("xinput_index", -1)) not in (0, 1, 2, 3):
+            return None
+    except (TypeError, ValueError):
+        return None
+    present = xinput.present_map()
+    slot = xinput.effective_slot(cfg, present)
+    ident = present.get(slot) if slot >= 0 else None
+    if not ident or ident == xinput.VIRTUAL_ID:
+        return None
+    set_keys({"xinput_index": slot, "xinput_vid": "%04X" % ident[0], "xinput_pid": "%04X" % ident[1]})
+    return "%04X:%04X" % ident
 
 
 def reset_to_defaults():

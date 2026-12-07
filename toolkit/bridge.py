@@ -245,14 +245,16 @@ class BridgeService(object):
         backend = str(cfg.get("output_backend", "k5")).lower()
         if backend == "xinput":
             try:
-                slot = int(cfg.get("xinput_index", -1))
+                chosen = int(cfg.get("xinput_index", -1)) in (0, 1, 2, 3)
             except (TypeError, ValueError):
-                slot = -1
-            if slot not in (0, 1, 2, 3):
+                chosen = False
+            chosen = chosen or bool(xinput.parse_id(cfg.get("xinput_vid"), cfg.get("xinput_pid")))
+            if not chosen:
                 raise RuntimeError("Select the physical controller on the Controllers page before Start "
                                    "(automatic slot selection could pick the virtual device).")
-            if not xinput.state_dict(slot)["connected"]:
-                raise RuntimeError("Selected controller slot %d is not connected." % slot)
+            if xinput.effective_slot(cfg) < 0:
+                raise RuntimeError("The selected controller is not connected. Connect it (or choose another "
+                                   "one on the Controllers page) and start again.")
         lst = self.listener()
         if lst and lst[2] not in self.server_pids():
             raise RuntimeError("Port 3241 listener already owned by another process (pid %d)." % lst[2])

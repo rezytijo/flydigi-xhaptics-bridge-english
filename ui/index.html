@@ -205,6 +205,15 @@
         </div>
         <div id="ct-alert"></div>
         <div class="pads" id="ct-pads"></div>
+        <div class="card" style="margin-top:14px" id="ct-ss">
+          <div class="card-head"><h3><svg class="i"><use href="#i-gamepad"/></svg><span data-i18n="ss.title">Flydigi Space Station (virtual APEX 6 Pro)</span></h3>
+            <button class="btn sm" id="ss-open"><svg class="i"><use href="#i-arrow"/></svg><span data-i18n="ss.open">Open Space Station</span></button></div>
+          <p class="small muted" data-i18n="ss.help">Space Station sees the bridge as an APEX 6 Pro. Activate X-Haptics there once. Every bridge start/restart or controller reconnect re-attaches the virtual APEX 6 Pro, and the page then shows it as Disconnected: refresh the page (F5) to reconnect.</p>
+          <div class="toggle" style="margin-top:12px">
+            <div class="t-txt"><b data-i18n="ss.mirror">Mirror my controller to the virtual APEX 6 Pro</b><small data-i18n="ss.mirror_help">Your buttons, sticks and triggers appear on the APEX 6 Pro, so Space Station's input tests react to your controller. Games may then see two controllers with the same input; turn this off if a game misbehaves.</small></div>
+            <button class="sw" role="switch" id="ct-mirror" aria-checked="false" aria-labelledby="ct-mirror-lbl"><span class="sr-only" id="ct-mirror-lbl">Mirror controller input</span></button>
+          </div>
+        </div>
         <div class="card" style="margin-top:14px">
           <div class="card-head"><h3 data-i18n="ct.tester">Input tester</h3>
             <div class="seg" id="ct-tester-slot" role="group" aria-label="Slot"></div></div>

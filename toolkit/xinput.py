@@ -207,6 +207,63 @@ def scan(measure_rate=True, selected=-1):
     return res
 
 
+VIRTUAL_ID = (0x37D7, 0x2502)
+
+
+def parse_id(vid, pid):
+    """cfg xinput_vid / xinput_pid -> (vid, pid) or None (same rules as engine_xinput)."""
+    def one(v):
+        if v in (None, "", 0):
+            return None
+        return int(v, 16) if isinstance(v, str) else int(v)
+    try:
+        a, b = one(vid), one(pid)
+    except (TypeError, ValueError):
+        return None
+    return (a, b) if a and b is not None else None
+
+
+def pick_slot(present, want, want_id=None):
+    """Same selection as engine_xinput.pick_slot (kept in sync by tests): the
+    output follows the chosen controller's VID/PID and never the virtual APEX 6 Pro."""
+    cands = [s for s in sorted(present) if present[s] != VIRTUAL_ID]
+    known = any(present[s] is not None for s in cands)
+    if want_id and known:
+        hits = [s for s in cands if present[s] == want_id]
+        if hits:
+            return want if want in hits else hits[0]
+        return None
+    if want is not None and want >= 0:
+        if want in cands:
+            return want
+        if want in present or len(cands) == 1:
+            return cands[0] if cands else None
+        return None
+    return cands[0] if cands else None
+
+
+def present_map():
+    out = {}
+    for slot in range(4):
+        if read(slot) is not None:
+            i = identify(slot)
+            out[slot] = (i["vid"], i["pid"]) if i.get("ids_reliable") else None
+    return out
+
+
+def effective_slot(cfg, present=None):
+    """Slot the bridge actually drives for this config, or -1 (none / offline)."""
+    try:
+        want = int(cfg.get("xinput_index", -1))
+    except (TypeError, ValueError):
+        want = -1
+    want_id = parse_id(cfg.get("xinput_vid"), cfg.get("xinput_pid"))
+    if want < 0 and not want_id:
+        return -1                         # nothing selected yet
+    r = pick_slot(present_map() if present is None else present, want, want_id)
+    return -1 if r is None else r
+
+
 def physical_candidates(scan_result):
     return [c for c in scan_result if c.get("connected") and c.get("kind") == "physical"]
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.0.1
+
+### Fixed
+- **Rumble went to the virtual APEX 6 Pro after a bridge or audio restart.** The bridge's own virtual APEX 6 Pro (37D7:2502) is also an XInput slot, and slot numbers change across restarts and reconnects. The output controller is now tracked by its **VID/PID** instead of a slot number, and the virtual device is never used as the output.
+  - This covers the bridge server, the dashboard, the requirements scan, diagnostics and the input mirror.
+  - Existing slot-only selections are upgraded automatically the next time the dashboard starts.
+- **Space Station shows the APEX 6 Pro as Disconnected after a restart or reconnect.** The page keeps a handle to the previous virtual device. The dashboard now reminds you to refresh the page (F5) whenever the bridge enters Running, and the Controllers page explains this.
+
+### Added
+- **Controllers → Flydigi Space Station card.** It has an *Open Space Station* button and a **Mirror my controller to the virtual APEX 6 Pro** switch (the `input_bridge` option, now switchable while the bridge runs). With it on, your buttons, sticks and triggers appear on the APEX 6 Pro, so Space Station's input tests react to your controller.
+
+
 ## 2.0.0 — X-Haptic Bridge Toolkit (UI/UX modernization + easy launcher)
 
 ### Added

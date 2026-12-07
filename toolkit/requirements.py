@@ -163,16 +163,18 @@ def check_controller(cfg):
         return _req("controller", "Output controller", "Flydigi APEX 5 (k5)", "k5 backend", "info",
                     "The k5 backend writes directly to a wired Flydigi APEX 5.")
     try:
-        slot = int(cfg.get("xinput_index", -1))
+        chosen = int(cfg.get("xinput_index", -1)) in (0, 1, 2, 3)
     except Exception:
-        slot = -1
-    if slot not in (0, 1, 2, 3):
+        chosen = False
+    chosen = chosen or bool(xinput.parse_id(cfg.get("xinput_vid"), cfg.get("xinput_pid")))
+    slot = xinput.effective_slot(cfg) if chosen else -1
+    if not chosen:
         return _req("controller", "Output controller", "Selected XInput slot", "Not selected", "missing",
                     "Choose your physical controller so haptics never loop into the virtual device.",
                     action="controllers")
-    st = xinput.state_dict(slot)
+    st = xinput.state_dict(slot) if slot >= 0 else {"connected": False}
     if not st["connected"]:
-        return _req("controller", "Output controller", "Connected", "Slot %d disconnected" % slot, "warning",
+        return _req("controller", "Output controller", "Connected", "Selected controller disconnected", "warning",
                     "Connect the controller before starting the bridge.", action="controllers")
     return _req("controller", "Output controller", "Connected", "Slot %d connected" % slot, "ok")
 

@@ -76,6 +76,7 @@ They are never bundled in the release files.
 6. **Activate X-Haptics. This is required, once, after installing.**
    - With the bridge running, open **<https://space_station.flydigi.com/>** in your browser, follow the page's instructions (sign in if it asks) and **activate X-Haptics** for the controller it detects.
    - **Without this activation, the engine cannot capture background (game/system) sound, and your controller will not vibrate to audio.**
+   - Space Station talks to the bridge's *virtual* APEX 6 Pro. To make its input tests show your real controller, turn on **Controllers → Mirror my controller to the virtual APEX 6 Pro**. After every bridge start or restart, refresh the page (F5).
 7. **Confirm that it works.** Play music or a game. When the controller vibrates with the sound, go to **Bridge Control** and select **Yes, I feel the vibration**.
 8. **Optional: start automatically.** **Auto Startup** registers a sign-in task. It only becomes available after step 7, and it turns itself off after 3 failed automatic starts.
 
@@ -102,6 +103,9 @@ When you close the window, the bridge keeps running in the **system tray**. You 
 | *USB/IP client missing* or *Duplicate USB/IP host controller* | Select **Fix Problem** (or **Requirements → Fix All**) and accept the administrator prompt. Restart Windows if asked. |
 | *Select the physical controller* / *controller not connected* | Connect the pad, then **Controllers → Rescan Controllers → Select as Output Device**. |
 | Setup says an application is using files | Choose *Automatically close the applications*; it is the old bridge server. |
+| Space Station shows the APEX 6 Pro as *Disconnected* after a bridge restart or controller reconnect | Normal: the virtual APEX 6 Pro was re-attached. **Refresh the Space Station page (F5)**; the dashboard reminds you whenever the bridge starts. |
+| Rumble goes to the wrong device after a restart | Fixed in 2.0.1: the bridge follows your controller by VID/PID, never the virtual APEX 6 Pro. On older versions, select your controller again on **Controllers**. |
+| Space Station's input test does not react to my controller | Turn on **Controllers → Mirror my controller to the virtual APEX 6 Pro**. Turn it off again if a game sees two controllers. |
 | Anything else | **Tools → Logs → Copy Shown Logs** and include the text when you ask for help. |
 
 Every error in the app explains what happened and the next step, with the technical details (copyable) underneath.
