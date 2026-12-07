@@ -21,6 +21,9 @@
 - The dashboard's own minimize and close buttons are removed. Use the normal Windows title bar: **X** keeps the app running in the tray (default; see Settings → Window and tray), and **Exit** in the tray menu quits completely.
 
 ### Added
+- **Real controller names.** The Controllers page shows the brand and model reported by the device itself (for example *FANTECH WGP13*, *GuliKit KingKong 2 Pro*, *8BitDo Gamepad*). They come from the USB manufacturer/product strings or the Bluetooth name, with a vendor-ID table as backup. *Microsoft Gamepad* is used only when the controller names no brand.
+- **Polling rate in the Input Tester.** **Measure Polling Rate** samples the controller for 3 s while you move a stick and shows the report rate (125 / 250 / 500 / 1000 Hz …) with the measured value.
+- **Circularity test.** It records the outer edge of both sticks at about 1 kHz while you rotate them, draws the trace over a perfect circle and shows the average error and coverage.
 - **In-app updates from GitHub.** Go to **Settings → Updates**.
   - The app checks this project's releases at startup and every 12 hours (you can turn this off) and shows a badge and a notification when a new version exists.
   - **Download and Install** downloads the Setup, verifies it against the release's `SHA256SUMS.txt` and installs it silently. The app closes and reopens by itself, and the bridge is restarted if it was running.

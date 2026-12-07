@@ -464,6 +464,19 @@ class Api:
                 "backend": str(cfg.get("output_backend", "k5")).lower(),
                 "bridge_running": self._service.state == "running"}
 
+    def controller_poll_rate(self, slot, seconds=3.0):
+        return xinput.measure_poll_rate(int(slot), min(6.0, max(1.0, float(seconds))))
+
+    def circularity(self, action="get", slot=-1):
+        c = xinput.CIRCULARITY
+        if action == "start":
+            c.start(int(slot))
+        elif action == "stop":
+            c.stop()
+        elif action == "reset":
+            c.reset()
+        return c.snapshot()
+
     def controllers_live(self):
         return [xinput.state_dict(i) for i in range(4)]
 

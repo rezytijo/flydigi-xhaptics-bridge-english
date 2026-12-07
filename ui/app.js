@@ -530,6 +530,8 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-ts]');
   if (!b) return;
   testerSlot = Number(b.dataset.ts);
+  if (XH.circOn) circToggle(true);
+  if ($('#gp-poll-res')) $('#gp-poll-res').textContent = '';
   $$('#ct-tester-slot button').forEach((x) => x.setAttribute('aria-pressed', String(Number(x.dataset.ts) === testerSlot)));
 });
 
@@ -557,13 +559,21 @@ function buildGamepad() {
   </svg>`;
   const plot = (k, label) => `<div class="axis-card"><div class="ax-head"><b>${esc(label)}</b><span class="mono small" data-g="${k}-btn"></span></div>
     <svg viewBox="0 0 120 120" class="ax-plot"><circle cx="60" cy="60" r="56" class="ax-ring"/><circle cx="60" cy="60" r="8" class="ax-dz"/>
+      <circle cx="60" cy="60" r="50" class="ax-ideal"/><polygon class="ax-circ" data-c="${k}" points=""/>
       <line x1="4" y1="60" x2="116" y2="60" class="ax-cross"/><line x1="60" y1="4" x2="60" y2="116" class="ax-cross"/>
       <line x1="60" y1="60" x2="60" y2="60" class="ax-vec" data-v="${k}"/><circle cx="60" cy="60" r="6" class="ax-dot" data-d="${k}"/></svg>
     <div class="ax-vals mono"><span>X <b data-g="${k}x">0.000</b></span><span>Y <b data-g="${k}y">0.000</b></span></div>
-    <div class="ax-raw mono small muted" data-g="${k}raw">0, 0</div></div>`;
+    <div class="ax-raw mono small muted" data-g="${k}raw">0, 0</div><div class="ax-cres mono small" data-cr="${k}"></div></div>`;
   const trig = (k) => `<div class="trig-row"><span class="mono"><b>${k.toUpperCase()}</b></span><div class="bar"><i data-gb="${k}"></i></div><span class="mono" data-g="${k}">0.000</span><span class="mono small muted" data-g="${k}raw">0</span></div>`;
   $('#gp-wrap').innerHTML = `
     <div class="gp-status" id="gp-status" role="status"></div>
+    <div class="gp-tools">
+      <button class="btn sm" id="gp-circ" aria-pressed="false">${icon('circle')}<span>${esc(t('ct.circ'))}</span></button>
+      <button class="btn sm ghost" id="gp-circ-reset">${icon('refresh')}<span>${esc(t('ct.circ_reset'))}</span></button>
+      <button class="btn sm" id="gp-poll">${icon('clock')}<span>${esc(t('ct.poll'))}</span></button>
+      <span class="gp-poll-res" id="gp-poll-res" role="status"></span>
+    </div>
+    <p class="note" id="gp-circ-help" hidden>${esc(t('ct.circ_help'))}</p>
     <div class="gp" role="img" aria-label="${esc(t('ct.tester'))}">${svg}</div>
     <div class="gp-sec"><h4>${esc(t('ctrl.axes', null, 'Axes'))}</h4>
       <div class="gp-axes">${plot('ls', t('ctrl.left_stick'))}${plot('rs', t('ctrl.right_stick'))}
@@ -571,6 +581,7 @@ function buildGamepad() {
           <p class="note">${esc(t('ctrl.tester_note'))}</p></div></div></div>
     <div class="gp-sec"><h4>${esc(t('ctrl.buttons'))}</h4>
       <div class="gp-btns">${GP_BTNS.map(([k, l], i) => `<div class="gb" data-gt="${k}"><span class="gi">B${i}</span><b>${esc(l)}</b><span class="gv mono" data-gv="${k}">0.00</span></div>`).join('')}</div></div>`;
+  if (XH.circOn) { $('#gp-circ').setAttribute('aria-pressed', 'true'); $('#gp-circ').classList.add('primary'); $('#gp-circ-help').hidden = false; }
 }
 function renderTester(s) {
   const wrap = $('#gp-wrap');
@@ -643,7 +654,55 @@ PAGE_ENTER.controllers = () => {
   scanControllers();
   every('live', 50, async () => { const s = await call('controllers_live'); if (Array.isArray(s)) renderLive(s); });
 };
-PAGE_LEAVE.controllers = () => stop('live');
+PAGE_LEAVE.controllers = () => { stop('live'); if (XH.circOn) circToggle(false); };
+
+// Circularity test: the backend samples the sticks at ~1 kHz and keeps the
+// largest radius reached in each 5-degree sector; the trace is drawn on the axes.
+function drawCirc(d) {
+  for (const k of ['ls', 'rs']) {
+    const c = d[k] || { bins: [] };
+    const pts = [];
+    (c.bins || []).forEach((r, i) => {
+      if (r == null) return;
+      const a = (i + 0.5) * (2 * Math.PI / c.bins.length);
+      pts.push(`${(60 + Math.min(r, 1.15) * 50 * Math.cos(a)).toFixed(1)},${(60 - Math.min(r, 1.15) * 50 * Math.sin(a)).toFixed(1)}`);
+    });
+    const poly = $(`[data-c=${k}]`);
+    if (poly) poly.setAttribute('points', pts.join(' '));
+    const res = $(`[data-cr=${k}]`);
+    if (res) res.textContent = c.avg_error == null ? (XH.circOn ? t('ct.circ_rotate') : '')
+      : t('ct.circ_result', { e: c.avg_error.toFixed(1), c: c.coverage });
+  }
+}
+async function circToggle(on) {
+  XH.circOn = on;
+  $('#gp-circ').setAttribute('aria-pressed', String(on));
+  $('#gp-circ').classList.toggle('primary', on);
+  $('#gp-circ-help').hidden = !on;
+  if (on) {
+    if (testerSlot < 0) { toast(t('ctrl.no_pad', { n: 0 }), 'warn'); return circToggle(false); }
+    drawCirc(await call('circularity', 'start', testerSlot));
+    every('circ', 120, async () => { const d = await call('circularity', 'get'); drawCirc(d); if (!d.active && XH.circOn) circToggle(false); });
+  } else {
+    stop('circ');
+    drawCirc(await call('circularity', 'stop'));
+  }
+}
+async function measurePoll() {
+  if (testerSlot < 0) return;
+  const b = $('#gp-poll'), out = $('#gp-poll-res');
+  b.disabled = true;
+  out.textContent = t('ct.poll_running');
+  const r = await call('controller_poll_rate', testerSlot, 3);
+  b.disabled = false;
+  if (!r || !r.ok) { out.textContent = (r && r.message) ? t('ct.poll_move') : t('common.failed'); return; }
+  out.innerHTML = `<b>${esc(r.nominal ? r.nominal + ' Hz' : '≈' + r.hz + ' Hz')}</b> <span class="muted">${esc(t('ct.poll_detail', { hz: r.hz, peak: r.peak_hz }))}</span>`;
+}
+document.addEventListener('click', (e) => {
+  if (e.target.closest('#gp-circ')) circToggle(!XH.circOn);
+  else if (e.target.closest('#gp-circ-reset')) call('circularity', 'reset').then(drawCirc);
+  else if (e.target.closest('#gp-poll')) measurePoll();
+});
 
 // ------------------------------------------------------------------ haptics
 const BASIC = [
