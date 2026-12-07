@@ -72,6 +72,15 @@ Phase 2 order (each step checked against golden files produced by the Python cod
 4. Side-by-side switch: the service can run either `server.exe` (Python) or the Rust server, so both can be
    compared on hardware before the Python server is dropped.
 
+**Step 1 done (2026-12-07):** `rust/xh-core/src/server/` (`cfg`, `proto`, `dsp`, `trig`) matches the Python
+code on every golden case in `rust/xh-core/tests/golden/server_pure.json`: all descriptors, APEX/v2.1 frames,
+a 0xA3/0xA4 config-RAM session, K5 trigger frames, level curves, 7 config variants x 400 `0x57` packets
+(2,800 decodes with exact equality, including the transient latch and the PCEN front end), the force and rattle
+trigger renderers (600 steps each, 2 variants) and the stats.log line. Notes for exact parity: Python `round()`
+rounds ties to even (`round_ties_even` in Rust), `**` is `powf`, and float `sum()` is plain left-to-right
+addition in Python 3.11 (the version the release is built with; 3.12+ uses compensated summation).
+Regenerate the golden file with `python rust/golden/gen_golden.py <python-checkout> rust/xh-core/tests/golden/server_pure.json`.
+
 ## Phases and acceptance gates
 
 | Phase | Scope | Gate (must pass before the next phase) |

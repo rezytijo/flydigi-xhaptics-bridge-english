@@ -28,6 +28,8 @@ the window is open.
 rust/
   xh-core/     core library: XInput FFI, controller names, polling rate, circularity, settings,
                bridge service (bridge.rs), USB/IP client, engine control, keep-alive, Win32 helpers
+               server/: port of the bridge server (descriptors, frames, 0x57 decode, triggers)
+  golden/      generator of the golden files that check the port against the Python code
   xhaptic/     the app: window + WebView2 (wry/tao), tray, single instance, API bridge (api.rs)
 ui/            dashboard (HTML/JS/CSS), shared with the Python edition
 assets/        icons

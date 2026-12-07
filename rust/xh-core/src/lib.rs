@@ -10,6 +10,7 @@ pub mod gamepad;
 pub mod guard;
 pub mod ini;
 pub mod names;
+pub mod server;
 pub mod settings;
 pub mod usbip;
 pub mod win;
