@@ -10,7 +10,15 @@
 
 - **Unused virtual-device entries piled up in Windows.** The virtual APEX 6 Pro gets a new random serial on every bridge start (deliberate upstream: it makes the engine start a clean session), so Windows kept about 9 hidden device nodes per session. The existing clean-up never worked because it passed an invalid device ID. Disconnected nodes of the virtual device (37D7:2502 only, never the attached one) are now removed on Stop and, a few at a time, during re-attach. **Tools → Diagnostics → Clean Up Unused Devices** removes them all, and Diagnostics shows the count.
 
+- **Blank dashboard window.** A text string in the language file had an unescaped apostrophe, so none of the dashboard's scripts loaded. A test now checks that every UI script parses.
+- **The window did not appear when the app was opened.** *Start minimized* also hid the window when you opened the app yourself. It now applies only to automatic launches (Auto Startup at sign-in). Opening the app yourself always shows the window.
+- **A permanent warning on Requirements.** The badge kept the result of the first scan, so a controller that was off at that moment stayed a warning for the whole session. The controller row is now re-checked live. A controller that is simply off or asleep is shown as *Info* instead of a warning, and turns OK as soon as you switch it on.
+
 ### Added
+- **In-app updates from GitHub.** Go to **Settings → Updates**.
+  - The app checks this project's releases at startup and every 12 hours (you can turn this off) and shows a badge and a notification when a new version exists.
+  - **Download and Install** downloads the Setup, verifies it against the release's `SHA256SUMS.txt` and installs it silently. The app closes and reopens by itself, and the bridge is restarted if it was running.
+  - Portable copies get a link to the releases page instead.
 - **Controllers → Flydigi Space Station card.** It has an *Open Space Station* button and a **Mirror my controller to the virtual APEX 6 Pro** switch (the `input_bridge` option, now switchable while the bridge runs). With it on, your buttons, sticks and triggers appear on the APEX 6 Pro, so Space Station's input tests react to your controller.
 
 

@@ -93,6 +93,7 @@ When you close the window, the bridge keeps running in the **system tray**. You 
 | See what the bridge is doing | **Tools → Logs**: filter by level, search; Chinese bridge messages show an English/Indonesian translation |
 | Send logs when asking for help | **Tools → Logs → Copy Shown Logs** (or **Save…**); every line and every error's *Technical details* also has a copy button |
 | Run a full health check | **Tools → Diagnostics → Run Full Diagnostics**, then **Copy Results** or **Export Report** |
+| Update the app | **Settings → Updates → Download and Install** (checked automatically; the app restarts by itself). Portable copy: download the new zip |
 | Remove everything | **Uninstall**: pick components. Shared ones (USB/IP, Flydigi Engine) are never preselected; your configuration is backed up first |
 
 ### Troubleshooting
@@ -102,6 +103,7 @@ When you close the window, the bridge keeps running in the **system tray**. You 
 | Bridge runs but the controller does not react to game sound | Do step 6 (activate X-Haptics on Space Station). Check that **Overview → Pause haptics** is off and the Haptics strength is not 0. |
 | *USB/IP client missing* or *Duplicate USB/IP host controller* | Select **Fix Problem** (or **Requirements → Fix All**) and accept the administrator prompt. Restart Windows if asked. |
 | *Select the physical controller* / *controller not connected* | Connect the pad, then **Controllers → Rescan Controllers → Select as Output Device**. |
+| Nothing appears when I open the app | The app may already be running in the tray: open it again, or use the tray icon → *Open Dashboard*. 2.0.1 always shows the window when you open it yourself. |
 | Setup says an application is using files | Choose *Automatically close the applications*; it is the old bridge server. |
 | Space Station shows the APEX 6 Pro as *Disconnected* after a bridge restart or controller reconnect | Normal: the virtual APEX 6 Pro was re-attached. **Refresh the Space Station page (F5)**; the dashboard reminds you whenever the bridge starts. If it stays disconnected, use the page's connect button and pick the APEX 6 again: every bridge session gets a new device serial, by design, so the engine starts a clean session. |
 | Rumble goes to the wrong device after a restart | Fixed in 2.0.1: the bridge follows your controller by VID/PID, never the virtual APEX 6 Pro. On older versions, select your controller again on **Controllers**. |
@@ -120,7 +122,8 @@ Every error in the app explains what happened and the next step, with the techni
 5. Di **Overview**, klik **Start Bridge** dan tunggu sampai statusnya *Running*.
 6. **Wajib, sekali setelah instalasi:** saat bridge berjalan, buka **<https://space_station.flydigi.com/>**, ikuti petunjuknya (login jika diminta), lalu **aktifkan X-Haptics**. **Tanpa aktivasi ini, software tidak bisa menangkap suara latar (background sound) dan kontroler tidak akan bergetar mengikuti audio.**
 7. Putar musik atau game. Jika kontroler bergetar, buka **Bridge Control** dan klik **Yes, I feel the vibration**. Setelah itu **Auto Startup** bisa diaktifkan.
-8. Untuk mengirim log saat meminta bantuan, buka **Tools → Logs → Copy Shown Logs**.
+8. Pembaruan: **Settings → Updates → Unduh dan Pasang**. Aplikasi memeriksa rilis baru secara otomatis.
+9. Untuk mengirim log saat meminta bantuan, buka **Tools → Logs → Copy Shown Logs**.
 
 ### Notes on security, elevation and signing
 

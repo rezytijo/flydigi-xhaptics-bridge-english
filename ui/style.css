@@ -119,6 +119,7 @@ svg.i{width:18px;height:18px;flex:0 0 auto;stroke:currentColor;fill:none;stroke-
 .chip.accent{color:var(--accent);background:var(--accent-soft);border-color:transparent}
 .badge{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 6px;border-radius:999px;font-size:11px;font-weight:600;background:var(--bad);color:#fff}
 .badge.warn{background:var(--warn);color:#1a1200}
+.badge.ok{background:var(--ok);color:#03170c}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--dim);display:inline-block}
 .dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.bad{background:var(--bad)}
 

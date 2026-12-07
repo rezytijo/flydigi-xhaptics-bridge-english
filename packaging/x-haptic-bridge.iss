@@ -37,8 +37,8 @@ UninstallDisplayName={#AppName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-; Close a running dashboard (single-instance mutex) before upgrading / uninstalling.
-AppMutex=apex-haptic-bridge-singleton
+; The running dashboard (single-instance mutex) is handled in [Code]: an in-app update
+; (/XHUPDATE) waits for the app to exit; otherwise the user is asked to close it.
 CloseApplications=yes
 RestartApplications=no
 LicenseFile=..\LICENSE
@@ -70,6 +70,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; In-app update: reopen the dashboard (and restart the bridge if it was running).
+Filename: "{app}\{#AppExe}"; Parameters: "{code:RelaunchArgs}"; Flags: nowait runasoriginaluser; Check: IsAppUpdate
 
 [UninstallRun]
 ; Remove the optional auto-start tasks (new and legacy names); harmless if absent.
@@ -91,6 +93,72 @@ Type: filesandordirs; Name: "{app}\backup"
 Type: dirifempty; Name: "{app}"
 
 [Code]
+const
+  AppMutexName = 'apex-haptic-bridge-singleton';
+
+function HasParam(const P: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), P) = 0 then
+      Result := True;
+end;
+
+function IsAppUpdate: Boolean;
+begin
+  Result := HasParam('/XHUPDATE');
+end;
+
+function RelaunchArgs(Param: String): String;
+begin
+  if HasParam('/XHSTART') then
+    Result := '--start'
+  else
+    Result := '';
+end;
+
+// True when the dashboard is closed (or the user gave up).
+function WaitForApp(Interactive: Boolean): Boolean;
+var
+  Tries: Integer;
+begin
+  Result := True;
+  Tries := 0;
+  // An in-app update starts Setup and then exits: give it up to 30 s.
+  while CheckForMutexes(AppMutexName) and (Tries < 60) and IsAppUpdate do
+  begin
+    Sleep(500);
+    Tries := Tries + 1;
+  end;
+  while CheckForMutexes(AppMutexName) do
+  begin
+    if not Interactive then
+    begin
+      Result := False;
+      Exit;
+    end;
+    if MsgBox('X-Haptic Bridge Toolkit is running.' + #13#10#13#10 +
+              'Close it (tray icon > Exit), then click OK. Click Cancel to stop.',
+              mbError, MB_OKCANCEL) = IDCANCEL then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+end;
+
+function InitializeSetup: Boolean;
+begin
+  Result := WaitForApp(not WizardSilent);
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := WaitForApp(not UninstallSilent);
+end;
+
 // Before files are replaced (upgrade/repair), stop bridge processes that run from the
 // install folder. They can be orphaned when the dashboard was force-closed, and would
 // otherwise trigger the "applications are using files" prompt. Other programs that are

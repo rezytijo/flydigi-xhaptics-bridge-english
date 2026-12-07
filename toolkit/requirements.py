@@ -157,26 +157,55 @@ def check_config():
     return _req("config", "Configuration", "Valid", "Valid", "ok")
 
 
+def controller_selected(cfg):
+    try:
+        if int(cfg.get("xinput_index", -1)) in (0, 1, 2, 3):
+            return True
+    except Exception:
+        pass
+    return bool(xinput.parse_id(cfg.get("xinput_vid"), cfg.get("xinput_pid")))
+
+
 def check_controller(cfg):
     backend = str(cfg.get("output_backend", "k5")).lower()
     if backend != "xinput":
         return _req("controller", "Output controller", "Flydigi APEX 5 (k5)", "k5 backend", "info",
                     "The k5 backend writes directly to a wired Flydigi APEX 5.")
-    try:
-        chosen = int(cfg.get("xinput_index", -1)) in (0, 1, 2, 3)
-    except Exception:
-        chosen = False
-    chosen = chosen or bool(xinput.parse_id(cfg.get("xinput_vid"), cfg.get("xinput_pid")))
-    slot = xinput.effective_slot(cfg) if chosen else -1
-    if not chosen:
+    if not controller_selected(cfg):
         return _req("controller", "Output controller", "Selected XInput slot", "Not selected", "missing",
                     "Choose your physical controller so haptics never loop into the virtual device.",
                     action="controllers")
+    slot = xinput.effective_slot(cfg)
     st = xinput.state_dict(slot) if slot >= 0 else {"connected": False}
     if not st["connected"]:
-        return _req("controller", "Output controller", "Connected", "Selected controller disconnected", "warning",
-                    "Connect the controller before starting the bridge.", action="controllers")
+        # Not a system problem: the pad is simply off / asleep / unplugged right now.
+        # Shown as information so a healthy setup never carries a permanent warning;
+        # the row turns OK by itself as soon as the controller is switched on.
+        return _req("controller", "Output controller", "Connected", "Controller off or not connected", "info",
+                    "Turn on or connect your controller before playing.", action="controllers")
     return _req("controller", "Output controller", "Connected", "Slot %d connected" % slot, "ok")
+
+
+def summarize(items):
+    blocking = [i for i in items if i["status"] in BLOCKING]
+    return {"ready": not blocking, "blocking": len(blocking),
+            "warnings": len([i for i in items if i["status"] == "warning"]),
+            "reboot_required": any(i["action"] == "reboot" for i in items)}
+
+
+def refresh_controller(data, cfg):
+    """Re-evaluate only the (cheap, fast-changing) controller row of a previous
+    scan, so the Requirements badge follows the controller being switched on or
+    off without a full rescan. Updates ``data`` in place and returns it."""
+    if not data or not data.get("items"):
+        return data
+    try:
+        row = check_controller(cfg)
+    except Exception:
+        return data
+    data["items"] = [row if i.get("id") == "controller" else i for i in data["items"]]
+    data.update(summarize(data["items"]))
+    return data
 
 
 def scan(include_legacy=True):
@@ -194,19 +223,13 @@ def scan(include_legacy=True):
     items += check_bridge(backend)
     items.append(check_config())
     items.append(check_controller(cfg))
-    blocking = [i for i in items if i["status"] in BLOCKING]
-    reboot = any(i["action"] == "reboot" for i in items)
-    return {
+    return dict(summarize(items), **{
         "items": items,
-        "ready": not blocking,
-        "blocking": len(blocking),
-        "warnings": len([i for i in items if i["status"] == "warning"]),
-        "reboot_required": reboot,
         "admin": winapi.is_admin(),
         "usbip_flavor": client.flavor,
         "scanned_at": time.strftime("%H:%M:%S"),
         "duration_s": round(time.time() - t0, 1),
-    }
+    })
 
 
 def fixable(items):

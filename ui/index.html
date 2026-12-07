@@ -71,7 +71,7 @@
       <button data-page="startup" role="listitem"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span class="lbl" data-i18n="nav.startup">Auto Startup</span></button>
       <button data-page="tools" role="listitem"><svg class="i" aria-hidden="true"><use href="#i-tool"/></svg><span class="lbl" data-i18n="nav.tools">Tools</span></button>
       <div class="nav-sep" role="presentation"></div>
-      <button data-page="settings" role="listitem"><svg class="i" aria-hidden="true"><use href="#i-settings"/></svg><span class="lbl" data-i18n="nav.settings">Settings</span></button>
+      <button data-page="settings" role="listitem"><svg class="i" aria-hidden="true"><use href="#i-settings"/></svg><span class="lbl" data-i18n="nav.settings">Settings</span><span class="badge ok" id="nav-upd-badge" hidden>1</span></button>
       <button data-page="uninstall" role="listitem"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg><span class="lbl" data-i18n="nav.uninstall">Uninstall</span></button>
     </nav>
     <div class="side-foot">
@@ -406,6 +406,19 @@
             <div class="card-head"><h3 data-i18n="st.behaviour">Window and tray</h3></div>
             <div id="st-toggles"></div>
           </div>
+        </div>
+        <div class="card" id="st-update-card">
+          <div class="card-head"><h3 data-i18n="up.title">Updates</h3><span id="up-chip"></span></div>
+          <div id="up-toggle"></div>
+          <dl class="kv" id="up-kv"></dl>
+          <div class="progress" id="up-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" hidden style="margin-top:10px"><i></i></div>
+          <div id="up-msg"></div>
+          <div class="actions" style="margin-top:12px">
+            <button class="btn sm" id="up-check"><svg class="i"><use href="#i-refresh"/></svg><span data-i18n="up.check">Check for Updates</span></button>
+            <button class="btn sm primary" id="up-install" hidden><svg class="i"><use href="#i-download"/></svg><span data-i18n="up.install">Download and Install</span></button>
+            <button class="btn sm ghost" id="up-page"><svg class="i"><use href="#i-arrow"/></svg><span data-i18n="up.page">Releases Page</span></button>
+          </div>
+          <p class="note" data-i18n="up.note">Updates come from this project's GitHub releases. The installer is verified against the release's SHA256SUMS before it runs; the app closes during the update and reopens by itself.</p>
         </div>
         <div class="card">
           <div class="card-head"><h3 data-i18n="st.notifications">Notifications</h3><span class="hint" data-i18n="st.notif_hint">Repeated notifications are suppressed automatically.</span></div>

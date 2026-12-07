@@ -12,6 +12,7 @@ DEFAULTS = {
     "close_to_tray": True,           # closing the window keeps the app in the tray
     "start_minimized": False,
     "start_bridge_on_launch": False,
+    "check_updates": True,           # check GitHub releases at startup and every 12 h
     "notifications": {
         "controller_connected": True,
         "controller_disconnected": True,

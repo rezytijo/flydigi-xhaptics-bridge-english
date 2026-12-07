@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import engine_wave  # noqa: E402
 
 from toolkit import (APP_NAME, APP_SUBTITLE, VERSION, autostart, config, diagnostics, errors,  # noqa: E402
-                     installer, logs, paths, requirements, settings, uninstall, winapi, xinput)
+                     installer, logs, paths, requirements, settings, uninstall, updater, winapi, xinput)
 
 BASE = paths.app_dir()
 CFG_PATH = config.cfg_path()
@@ -173,6 +173,7 @@ class Api:
         self._tray = None
         self._exiting = False
         self._tasks = _Tasks()
+        self._updater = updater.Updater()
         self._log = collections.deque(maxlen=120)
         self._wsamples = collections.deque(maxlen=40)
         self._last_frames = None
@@ -213,6 +214,54 @@ class Api:
     def open_url(self, url):
         if not any(str(url).startswith(u) for u in ALLOWED_URLS):
             return {"ok": False, "message": "Blocked link"}
+        winapi.open_path(url)
+        return _ok()
+
+    # ------------------------------------------------------------- updates
+    def _update_badge(self):
+        info = self._updater.snapshot().get("info") or {}
+        return {"available": bool(info.get("available")), "latest": info.get("latest")}
+
+    def auto_update_check(self, force=False):
+        """Startup / periodic check (respects the setting); notifies once per version."""
+        if not force and not settings.load().get("check_updates", True):
+            return False
+
+        def on_new(info):
+            msg = "Version %s is available. Open Settings to update." % info.get("latest")
+            self.plog(msg)
+            if self._tray is not None:
+                try:
+                    self._tray.notify(APP_NAME, msg)
+                except Exception:
+                    pass
+        return self._updater.check_async(force=force, on_new=on_new)
+
+    def update_check(self):
+        self.auto_update_check(force=True)
+        return _ok("Checking for updates…")
+
+    def update_status(self):
+        return self._updater.snapshot()
+
+    def update_download(self):
+        ok, msg = self._updater.download_async()
+        return {"ok": ok, "message": msg}
+
+    def update_install(self):
+        restart = bool(self._service and self._service.state == "running")
+        ok, msg = self._updater.launch_installer(
+            restart_bridge=restart, starter=lambda p, a: _start_setup(p, a))
+        if ok:
+            logs.logger().info("update: installer started (%s), exiting", msg)
+            self.app_exit()
+        return {"ok": ok, "message": msg}
+
+    def update_open_page(self):
+        info = self._updater.snapshot().get("info") or {}
+        url = info.get("url") or updater.RELEASES_PAGE
+        if not url.startswith(updater.RELEASES_PAGE.rsplit("/releases", 1)[0]):
+            url = updater.RELEASES_PAGE
         winapi.open_path(url)
         return _ok()
 
@@ -269,8 +318,8 @@ class Api:
         req = self._tasks.get("requirements")
         if not req.get("data") and not req.get("busy"):
             self.requirements_scan()
-        rdata = req.get("data") or {}
         cfg = config.load_cfg()[0] or {}
+        rdata = requirements.refresh_controller(req.get("data"), cfg) or {}
         slot = xinput.effective_slot(cfg)
         ctrl = xinput.state_dict(slot) if slot in (0, 1, 2, 3) else {"connected": False}
         self._watch_controller(slot, ctrl.get("connected"))
@@ -306,8 +355,10 @@ class Api:
                              "usbip": next((i for i in rdata.get("items", []) if i["id"] == "usbip_win2"), None),
                              "driver": next((i for i in rdata.get("items", []) if i["id"] == "usbip_driver"), None),
                              "engine": next((i for i in rdata.get("items", []) if i["id"] == "engine"), None)},
-            "controller": {"slot": slot, "connected": bool(ctrl.get("connected"))},
+            "controller": {"slot": slot, "connected": bool(ctrl.get("connected")),
+                           "selected": requirements.controller_selected(cfg)},
             "admin": winapi.is_admin(), "verified": autostart.is_verified(),
+            "update": self._update_badge(),
         }
 
     def _watch_controller(self, slot, connected):
@@ -331,6 +382,7 @@ class Api:
     def requirements_result(self):
         r = self._tasks.get("requirements")
         if r.get("data"):
+            requirements.refresh_controller(r["data"], config.load_cfg()[0] or {})
             r["data"]["fixable"] = requirements.fixable(r["data"]["items"])
         return r
 
@@ -849,6 +901,11 @@ def _dark_titlebar(title, timeout=8.0, dark=True):
     threading.Thread(target=work, daemon=True).start()
 
 
+def _start_setup(path, args):
+    if not winapi.shell_execute(path, args, cwd=os.path.dirname(path)):
+        raise OSError("the installer did not start (UAC declined?)")
+
+
 def run(service, notifier, instance, args, issues=None):
     import webview
 
@@ -863,7 +920,10 @@ def run(service, notifier, instance, args, issues=None):
     if not os.path.isfile(index):
         raise RuntimeError("Dashboard files missing: %s" % index)
     prefs = settings.load()
-    hidden = bool(args and (args.tray or args.autostart)) or prefs.get("start_minimized")
+    # "Start minimized" applies to automatic launches (sign-in task / --tray). Opening the
+    # app by hand always shows the window, otherwise a double-click looks like nothing happened.
+    auto_launch = bool(args and (args.tray or args.autostart))
+    hidden = auto_launch and (bool(args.tray) or prefs.get("start_minimized"))
     _dark_titlebar(WINDOW_TITLE, dark=prefs.get("theme", "dark") == "dark")
     window = webview.create_window(
         WINDOW_TITLE, url=index, js_api=api, width=1180, height=780, min_size=(900, 600),
@@ -918,6 +978,16 @@ def run(service, notifier, instance, args, issues=None):
             if instance.wait_show(1000):
                 show()
     threading.Thread(target=show_listener, name="show-listener", daemon=True).start()
+
+    def update_loop():
+        time.sleep(8)
+        while not api._exiting:
+            try:
+                api.auto_update_check()
+            except Exception:
+                pass
+            time.sleep(1800)
+    threading.Thread(target=update_loop, name="update-loop", daemon=True).start()
 
     webview.start(debug=bool(os.environ.get("XHAPTIC_DEBUG")), http_server=False)
     api._exiting = True

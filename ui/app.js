@@ -199,8 +199,9 @@ function renderHeader(ov) {
   const st = ov.bridge.state;
   $('#chip-bridge').outerHTML = `<span class="chip ${bridgeKind(st)}" id="chip-bridge" title="${esc(t('header.bridge'))}">${icon(st === 'running' ? 'check' : st === 'error' ? 'error' : 'power')}<span class="ctext">${esc(t('header.bridge'))}: ${esc(bridgeLabel(st))}</span></span>`;
   const c = ov.controller;
-  const ck = c.slot < 0 ? 'warn' : (c.connected ? 'ok' : 'bad');
-  const ct = c.slot < 0 ? t('ctrl.not_selected') : (c.connected ? t('ctrl.connected_slot', { n: c.slot }) : t('ctrl.disconnected_slot', { n: c.slot }));
+  const sel = c.selected !== undefined ? c.selected : c.slot >= 0;
+  const ck = !sel ? 'warn' : (c.connected ? 'ok' : 'off');
+  const ct = !sel ? t('ctrl.not_selected') : (c.connected ? t('ctrl.connected_slot', { n: c.slot }) : t('ctrl.off'));
   $('#chip-ctrl').outerHTML = `<span class="chip ${ck}" id="chip-ctrl" title="${esc(t('header.controller'))}">${icon('gamepad')}<span class="ctext">${esc(ct)}</span></span>`;
   $('#chip-admin').outerHTML = `<span class="chip ${ov.admin ? 'ok' : 'warn'}" id="chip-admin" title="${esc(t('header.admin'))}">${icon('shield')}<span class="ctext">${esc(ov.admin ? t('admin.yes') : t('admin.no'))}</span></span>`;
   $('#foot-dot').className = 'dot ' + ({ ok: 'ok', bad: 'bad', accent: 'warn' }[bridgeKind(st)] || '');
@@ -210,6 +211,9 @@ function renderHeader(ov) {
   if (rq.blocking) { badge.hidden = false; badge.textContent = rq.blocking; badge.className = 'badge'; }
   else if (rq.warnings) { badge.hidden = false; badge.textContent = rq.warnings; badge.className = 'badge warn'; }
   else badge.hidden = true;
+  const up = ov.update || {};
+  $('#nav-upd-badge').hidden = !up.available;
+  if (up.available && XH.updToast !== up.latest) { XH.updToast = up.latest; toast(t('up.available', { v: up.latest }), 'info', 9000); }
 }
 
 const PRIMARY = {
@@ -1000,7 +1004,60 @@ document.addEventListener('click', async (e) => {
   const r = await saveSetting(k.startsWith('n:') ? { notifications: { [k.slice(2)]: on } } : { [k]: on });
   if (!r.ok) { b.setAttribute('aria-checked', String(!on)); result(r); }
 });
-PAGE_ENTER.settings = async () => renderSettings(await call('settings_get'));
+PAGE_ENTER.settings = async () => { renderSettings(await call('settings_get')); every('upd', 1000, pollUpdate); };
+PAGE_LEAVE.settings = () => stop('upd');
+
+// ------------------------------------------------------------------ updates
+function renderUpdate(u) {
+  const i = u.info || {};
+  const s = XH.settings || {};
+  const st = u.state;
+  $('#up-toggle').innerHTML = `<div class="toggle"><div class="t-txt"><b>${esc(t('st.check_updates'))}</b><small>${esc(t('st.check_updates_h'))}</small></div><button class="sw" role="switch" aria-checked="${s.check_updates !== false}" data-set="check_updates" aria-label="${esc(t('st.check_updates'))}"></button></div>`;
+  let ck = 'off', ct = t('up.not_checked');
+  if (st === 'checking') { ck = 'accent'; ct = t('up.checking'); }
+  else if (st === 'downloading') { ck = 'accent'; ct = t('up.downloading', { p: u.progress }); }
+  else if (st === 'ready') { ck = 'accent'; ct = t('up.ready'); }
+  else if (st === 'installing') { ck = 'accent'; ct = t('up.installing'); }
+  else if (st === 'failed') { ck = 'bad'; ct = t('up.failed'); }
+  else if (i.error) { ck = 'warn'; ct = t('up.check_failed'); }
+  else if (i.available) { ck = 'ok'; ct = t('up.available', { v: i.latest }); }
+  else if (i.latest) { ck = 'ok'; ct = t('up.latest'); }
+  $('#up-chip').outerHTML = `<span id="up-chip">${chip(ck, ct)}</span>`;
+  $('#up-kv').innerHTML = `<dt>${esc(t('up.current'))}</dt><dd>${esc((XH.info || {}).version || '')}</dd><dt>${esc(t('up.latest_v'))}</dt><dd>${esc(i.latest || '—')}${i.checked_at ? ` <small class="muted">(${esc(t('up.checked_at', { at: i.checked_at }))})</small>` : ''}</dd>`;
+  const busy = ['checking', 'downloading', 'installing'].includes(st);
+  $('#up-bar').hidden = st !== 'downloading';
+  $('#up-bar i').style.width = (u.progress || 0) + '%';
+  $('#up-check').disabled = busy;
+  $('#up-install').hidden = !(i.available && i.installed);
+  $('#up-install').disabled = busy;
+  let msg = '';
+  if (st === 'failed' && u.error) msg = `<div class="alert bad" style="margin-top:10px">${icon('error')}<div class="a-body"><b>${esc(t('up.failed'))}</b><p class="mono">${esc(u.error)}</p></div></div>`;
+  else if (i.error && st !== 'checking') msg = `<p class="note">${esc(t('up.check_failed_h'))} <span class="mono">${esc(i.error)}</span></p>`;
+  else if (i.available && !i.installed) msg = `<p class="note">${esc(t('up.portable'))}</p>`;
+  $('#up-msg').innerHTML = msg;
+}
+async function pollUpdate() { renderUpdate(await call('update_status')); }
+async function updateInstall() {
+  const ok = await dialog({ title: t('up.confirm_t'), body: `<p>${esc(t('up.confirm_b'))}</p>`, iconName: 'download',
+    actions: [{ label: t('common.cancel'), value: false }, { label: t('up.install'), value: true, kind: 'primary' }] });
+  if (!ok) return;
+  const r = await call('update_download');
+  if (!r.ok) return result(r);
+  for (;;) {
+    await new Promise((res) => setTimeout(res, 700));
+    const u = await call('update_status');
+    renderUpdate(u);
+    if (u.state === 'ready') break;
+    if (u.state !== 'downloading') return;
+  }
+  const r2 = await call('update_install');
+  if (r2.ok) toast(t('up.installing'), 'info', 10000); else result(r2);
+}
+document.addEventListener('click', (e) => {
+  if (e.target.closest('#up-check')) call('update_check').then(pollUpdate);
+  else if (e.target.closest('#up-install')) updateInstall();
+  else if (e.target.closest('#up-page')) call('update_open_page');
+});
 
 // ------------------------------------------------------------------ uninstall
 let unComps = [];
