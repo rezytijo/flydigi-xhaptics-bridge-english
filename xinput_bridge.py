@@ -124,6 +124,23 @@ def _is_idle(snap):
             and abs(rx) <= _IDLE_AXIS and abs(ry) <= _IDLE_AXIS)
 
 
+def _identity_slot(cfg_get):
+    """Toolkit 2.0: when the user chose a controller (xinput_vid/xinput_pid), mirror
+    exactly that one, identified by VID/PID; the virtual APEX 6 Pro is never picked.
+    None = no identity configured / not available -> fingerprint scan below."""
+    if cfg_get is None:
+        return None
+    try:
+        import engine_xinput as _ex
+        want_id = _ex.parse_id(cfg_get("xinput_vid", None), cfg_get("xinput_pid", None))
+        if not want_id or _ex._CAPEX is None:
+            return None
+        present = {i: _ex.slot_identity(i) for i in range(4) if _read(i)}
+        return _ex.pick_slot(present, -1, want_id)
+    except Exception:
+        return None
+
+
 def find_physical(probe_s=0.8):
     """找出物理手柄所在的槽位。
 
@@ -314,7 +331,9 @@ class Bridge:
     def _rescan_loop(self):
         """每 5 秒重扫一次槽位，结果投到 self._pending，从不阻塞读线程。"""
         while not self._stop:
-            idx, info = find_physical()
+            idx, info = _identity_slot(getattr(self, "_cfg_get", None)), {}
+            if idx is None:
+                idx, info = find_physical()
             self._rate = info
             self.stats["last_scan"] = time.time()
             # 只有扫到明确结果才投递：一次探活失手（0.8s 样本里刚好没被轮询）
@@ -381,6 +400,8 @@ def current_report(cfg_get):
     快路径不加锁：bulk_in 被驱动高频轮询（实测 6000+/s），
     每次都抢锁会让 urb 线程白等——这里只在"还没建过"时才走加锁分支。
     """
+    if not cfg_get("input_bridge", 0):
+        return None                    # hot switch (dashboard toggle): fall back immediately
     inst = _INST
     if inst is None:
         inst = start_if_enabled(cfg_get)

@@ -72,6 +72,12 @@ miss += [a for a in need_attrs if not hasattr(be, a)]
 check("k5_interface_contract", not miss, "缺失: %r" % (miss,))
 
 # ---- 4. rumble：不抛异常 + 状态语义（手柄在就真震）--------------------------
+# Wait for the slot probe to settle first: when a pad is present, its async
+# "online" event calls _reset_state(), which would wipe _last_nz right after the
+# rumble below (race seen with a real pad on slot 0). No pad → returns quickly.
+_t_wait = time.time()
+while not getattr(be, "_connected", False) and time.time() - _t_wait < 1.5:
+    time.sleep(0.05)
 try:
     be.rumble(40, 40)          # 弱震动（boost 后 ≈150 电平）
     time.sleep(0.5)            # 真震 0.5s（手柄在线时）

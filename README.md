@@ -19,11 +19,145 @@ Flydigi APEX 5 / APEX 6 Pro · xHaptics engine · adaptive triggers · rumble ·
 个人项目的工程存档：**逆向一个私有 USB 协议，然后用 252 条离线回归把它钉住**。
 仓库里只有我自己写的代码——不含任何厂商二进制、配置包或反编译产物，见文末[免责声明](#免责声明)。
 
-**中文** · [English](#english)
+> **Just want to use it?** Download the installer from [Releases](https://github.com/rezytijo/flydigi-xhaptics-bridge-english/releases) and follow **[How to use it, step by step](#how-to-use-it-step-by-step)** (Bahasa Indonesia: [Panduan singkat](#panduan-singkat-bahasa-indonesia)).
+
+**中文** · [English](#english) · [Toolkit 2.0 (dashboard)](#x-haptic-bridge-toolkit-20-dashboard-and-easy-launcher)
 
 预编译包（Windows x64）在 [Releases](https://github.com/senxppp/flydigi-xhaptics-bridge/releases)；
 `app.ini` 里的路径出厂留空，首次运行前要先填 `usbip` / `engine` / `engine_dir`
 （其余键见下方配置表）。
+
+## X-Haptic Bridge Toolkit 2.0: dashboard and easy launcher
+
+> **New in 2.0.** A desktop app for everyday players. You never type a PowerShell command, never edit `app.ini` by hand and never change the execution policy. The bridge itself is unchanged; the toolkit wraps it in a dashboard that installs, checks, starts and repairs everything for you.
+
+**Download:** [Releases page of this fork](https://github.com/rezytijo/flydigi-xhaptics-bridge-english/releases)
+
+- `X-Haptic-Bridge-Setup-<version>.exe`: installer (recommended).
+- `X-Haptic-Bridge-Portable-<version>.zip`: portable copy, no installation.
+- `SHA256SUMS.txt`: checksums for verifying the downloads.
+
+![Overview](docs/screenshots/overview.png)
+
+| | |
+|---|---|
+| ![Requirements](docs/screenshots/requirements.png) | ![Fix & Install](docs/screenshots/install.png) |
+| ![Controllers](docs/screenshots/controllers.png) | ![Haptics](docs/screenshots/haptics.png) |
+
+### What you need
+
+- Windows 10 (1809+) or Windows 11, 64-bit, with an internet connection for the first setup.
+- An XInput controller (Xbox, DualSense via XInput, Flydigi APEX 5, …) connected over USB or Bluetooth.
+- A web browser for the one-time X-Haptics activation on Flydigi Space Station (step 6 below).
+
+The toolkit downloads the two third-party components itself, from their official sources, and verifies them:
+
+- **USB/IP Win2 0.9.8.1**
+- **Flydigi xHaptics Engine 5.0.2.12**
+
+They are never bundled in the release files.
+
+### How to use it, step by step
+
+1. **Install.** Run `X-Haptic-Bridge-Setup-<version>.exe` and accept the administrator prompt.
+   - The installer puts the app in *Program Files* and creates a Start Menu entry. A desktop shortcut is optional.
+   - Portable copy instead: extract the zip anywhere and run `X-Haptic-Bridge.exe`.
+   - If Windows SmartScreen says *Windows protected your PC*, select *More info*, then *Run anyway*. The files are not code-signed; compare them with `SHA256SUMS.txt` if you want to be sure.
+2. **Open the dashboard.** Start **X-Haptic Bridge Toolkit** from the Start Menu. Only one copy runs at a time; opening it again brings the window to the front.
+3. **Fix the requirements.**
+   - Go to **Requirements**, then select **Fix All Missing Requirements**. Accept the administrator prompt.
+   - The **Fix & Install** wizard downloads and installs USB/IP Win2 and the Flydigi Engine, with progress you can follow and cancel. The vendor installers open their own windows; finish them.
+   - It also repairs broken installs, such as a USB/IP folder that was deleted or a duplicate USB/IP host controller.
+   - **Restart Windows** if the wizard asks you to.
+4. **Choose your controller.**
+   - Go to **Controllers** and select **Select as Output Device** on your physical pad. The virtual APEX 6 Pro is labelled *Virtual* and cannot be chosen.
+   - **Test Left/Right Motor** checks the rumble, and the **Input tester** shows every button, stick and trigger live.
+5. **Start the bridge.** On **Overview**, select **Start Bridge** and wait until the status says *Running*, which takes about 20 seconds. The bridge needs administrator rights; the app asks when needed.
+6. **Activate X-Haptics. This is required, once, after installing.**
+   - With the bridge running, open **<https://space_station.flydigi.com/>** in your browser, follow the page's instructions (sign in if it asks) and **activate X-Haptics** for the controller it detects.
+   - **Without this activation, the engine cannot capture background (game/system) sound, and your controller will not vibrate to audio.**
+   - Space Station talks to the bridge's *virtual* APEX 6 Pro. To make its input tests show your real controller, turn on **Controllers → Mirror my controller to the virtual APEX 6 Pro**. After every bridge start or restart, refresh the page (F5).
+7. **Confirm that it works.** Play music or a game. When the controller vibrates with the sound, go to **Bridge Control** and select **Yes, I feel the vibration**.
+8. **Optional: start automatically.** **Auto Startup** registers a sign-in task. It only becomes available after step 7, and it turns itself off after 3 failed automatic starts.
+
+When you close the window, the bridge keeps running in the **system tray**. You can change this in Settings. The tray icon offers *Open Dashboard*, *Start / Stop / Restart* and the controller status. To quit completely, use **Exit** in the tray menu.
+
+### Everyday use
+
+| I want to… | Where |
+|---|---|
+| Turn vibration up or down | **Haptics**: presets Soft / Balanced / Strong / Custom, overall strength, left/right motor (XInput) |
+| Pause vibration without stopping the bridge | **Overview → Pause haptics**, or **Haptics → Audio haptics** switch |
+| Back up or share my settings | **Haptics → Export / Import Configuration**; **Reset to Default** restores factory values |
+| Switch theme or language (English / Bahasa Indonesia) | **Settings** |
+| See what the bridge is doing | **Tools → Logs**: filter by level, search; Chinese bridge messages show an English/Indonesian translation |
+| Send logs when asking for help | **Tools → Logs → Copy Shown Logs** (or **Save…**); every line and every error's *Technical details* also has a copy button |
+| Run a full health check | **Tools → Diagnostics → Run Full Diagnostics**, then **Copy Results** or **Export Report** |
+| Update the app | **Settings → Updates → Download and Install** (checked automatically; the app restarts by itself). Portable copy: download the new zip |
+| Remove everything | **Uninstall**: pick components. Shared ones (USB/IP, Flydigi Engine) are never preselected; your configuration is backed up first |
+
+### Troubleshooting
+
+| Symptom | What to do |
+|---|---|
+| Bridge runs but the controller does not react to game sound (Overview shows *No audio*) | Do step 6 (activate X-Haptics on Space Station) **on every computer** you install on. Play sound through the Windows **default** output device, then restart the bridge. Check that **Overview → Pause haptics** is off and the Haptics strength is not 0. |
+| *USB/IP client missing* or *Duplicate USB/IP host controller* | Select **Fix Problem** (or **Requirements → Fix All**) and accept the administrator prompt. Restart Windows if asked. |
+| *Select the physical controller* / *controller not connected* | Connect the pad, then **Controllers → Rescan Controllers → Select as Output Device**. |
+| Nothing appears when I open the app | The app may already be running in the tray: open it again, or use the tray icon → *Open Dashboard*. 2.0.1 always shows the window when you open it yourself. |
+| Setup says an application is using files | Choose *Automatically close the applications*; it is the old bridge server. |
+| Space Station shows the APEX 6 Pro as *Disconnected* after a bridge restart or controller reconnect | Normal: the virtual APEX 6 Pro was re-attached. **Refresh the Space Station page (F5)**; the dashboard reminds you whenever the bridge starts. If it stays disconnected, use the page's connect button and pick the APEX 6 again: every bridge session gets a new device serial, by design, so the engine starts a clean session. |
+| Rumble goes to the wrong device after a restart | Fixed in 2.0.1: the bridge follows your controller by VID/PID, never the virtual APEX 6 Pro. On older versions, select your controller again on **Controllers**. |
+| Device Manager shows many hidden *Flydigi APEX 6* / *Xbox 360 Controller* entries | Leftovers of earlier bridge sessions (one set per session, because of the new serial). The bridge removes them on Stop and during re-attach; **Tools → Diagnostics → Clean Up Unused Devices** removes all of them at once. |
+| Space Station's input test does not react to my controller | Turn on **Controllers → Mirror my controller to the virtual APEX 6 Pro**. Turn it off again if a game sees two controllers. |
+| Anything else | **Tools → Logs → Copy Shown Logs** and include the text when you ask for help. |
+
+Every error in the app explains what happened and the next step, with the technical details (copyable) underneath.
+
+### Panduan singkat (Bahasa Indonesia)
+
+1. Unduh dan jalankan **`X-Haptic-Bridge-Setup-<versi>.exe`** dari halaman [Releases](https://github.com/rezytijo/flydigi-xhaptics-bridge-english/releases). Setujui UAC. Jika muncul SmartScreen, pilih *More info* lalu *Run anyway*.
+2. Buka **X-Haptic Bridge Toolkit**. Bahasa bisa diganti ke Indonesia di **Settings**.
+3. Buka **Requirements**, lalu pilih **Fix All Missing Requirements**. Selesaikan installer USB/IP Win2 dan Flydigi Engine, lalu restart Windows jika diminta.
+4. Di **Controllers**, pilih kontroler fisik Anda dengan **Select as Output Device**.
+5. Di **Overview**, klik **Start Bridge** dan tunggu sampai statusnya *Running*.
+6. **Wajib, sekali setelah instalasi:** saat bridge berjalan, buka **<https://space_station.flydigi.com/>**, ikuti petunjuknya (login jika diminta), lalu **aktifkan X-Haptics**. **Tanpa aktivasi ini, software tidak bisa menangkap suara latar (background sound) dan kontroler tidak akan bergetar mengikuti audio.**
+7. Putar musik atau game. Jika kontroler bergetar, buka **Bridge Control** dan klik **Yes, I feel the vibration**. Setelah itu **Auto Startup** bisa diaktifkan.
+8. Pembaruan: **Settings → Updates → Unduh dan Pasang**. Aplikasi memeriksa rilis baru secara otomatis.
+9. Untuk mengirim log saat meminta bantuan, buka **Tools → Logs → Copy Shown Logs**.
+
+### Notes on security, elevation and signing
+
+- The launcher is a normal Windows program. It never runs `Set-ExecutionPolicy` and never passes `-ExecutionPolicy Bypass`. The few system queries it needs run as inline `-EncodedCommand` blocks, which the execution policy does not govern.
+- The exe runs *asInvoker*. Installing components, starting the bridge and registering the auto-start task relaunch it elevated through the normal UAC prompt.
+- Vendor installers are checked against a pinned size and SHA-256 before they run, and an invalid Authenticode signature blocks them.
+- The installed copy lives in Program Files, so only administrators can change its program files. Only `motor_config.json`, the haptics settings, is writable by users.
+- The portable copy locks its folder down to administrators (it asks first) before it registers the elevated auto-start task.
+
+### Building from source (developers)
+
+```bat
+:: Python 3.11 x64
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt pytest pyinstaller
+.venv\Scripts\python app.py                 :: run the dashboard from source
+.venv\Scripts\python run_tests.py           :: legacy suites + toolkit pytest suite
+
+:: optional: Inno Setup 6 for the installer
+winget install JRSoftware.InnoSetup
+.venv\Scripts\python build.py               :: tests -> dist\X-Haptic-Bridge\ + portable zip + setup.exe + SHA256SUMS
+```
+
+| Path | Purpose |
+|---|---|
+| `app.py` | Entry point (`X-Haptic-Bridge.exe`): single instance, elevation, tray, `--start --tray --page <name> --legacy-panel` |
+| `panel_web.py`, `ui/` | Dashboard (pywebview + WebView2): `index.html`, `style.css`, `app.js`, `i18n.js` |
+| `toolkit/` | Back end: bridge service state machine, requirements scan, installer and uninstaller jobs, USB/IP Win2/legacy client, XInput, diagnostics, logs and translation, auto-start, notifications, friendly errors |
+| `tray.py` | System tray icon (pystray) |
+| `tests/` | pytest suite for the toolkit (`run_tests.py` also runs the original `test_*.py` suites) |
+| `packaging/` | PyInstaller spec (one bundle, three exes) and Inno Setup script |
+| `build.py` | Release build: no PowerShell script, so no execution-policy changes |
+
+The legacy command-line scripts (`Start-全链路.bat`, `reload_chain.py`, `stop_chain.py`) still work for advanced users.
 
 ## English
 
